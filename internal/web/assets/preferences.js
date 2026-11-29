@@ -1,6 +1,6 @@
 export const preferenceDefaults = Object.freeze({
   nickname: '', avatarColor: 'blue', preferredLanIPv4: '', qualityTarget: '1080p60',
-  shareMode: 'combined', pauseBackgroundPreview: true, shareCursor: false,
+  shareMode: 'combined', videoEncodingMode: 'auto', pauseBackgroundPreview: true, shareCursor: false,
   micMode: 'open', micDeviceId: '', micDeviceLabel: '', soundEffects: true,
   peerHosts: Object.freeze([]),
 });
@@ -24,6 +24,7 @@ export function normalizePeerHosts(value) {
 }
 
 function normalizePreference(key, value) {
+  if (key === 'videoEncodingMode' && value !== 'auto' && value !== 'vp8') throw new Error('无效的视频编码模式');
   return key === 'peerHosts' ? normalizePeerHosts(value) : value;
 }
 
@@ -61,9 +62,9 @@ export function createPreferenceWriter({save, onError, debounce = 250}) {
     }
   }
   function set(patch) {
+    const entries = Object.entries(patch).map(([key, value]) => [key, normalizePreference(key, value)]);
     let changed = false;
-    for (const [key, input] of Object.entries(patch)) {
-      const value = normalizePreference(key, input);
+    for (const [key, value] of entries) {
       if (!Object.hasOwn(values, key) || values[key] === value) continue;
       if (key === 'peerHosts' && values[key].join(',') === value.join(',')) continue;
       edits[key] = values[key] = value;

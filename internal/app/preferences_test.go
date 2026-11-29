@@ -26,11 +26,11 @@ func TestPreferencesPersistAcrossServerInstances(t *testing.T) {
 	t.Setenv(PreferencesPathEnv, path)
 	s := New(Config{})
 	defaults := s.preferences.snapshot()
-	if defaults.AvatarColor != "blue" || defaults.MicMode != "open" || defaults.QualityTarget != "1080p60" ||
+	if defaults.AvatarColor != "blue" || defaults.MicMode != "open" || defaults.QualityTarget != "1080p60" || defaults.VideoEncodingMode != "auto" ||
 		defaults.PeerHosts == nil || len(defaults.PeerHosts) != 0 || defaults.ShareMode != "combined" || !defaults.PauseBackgroundPreview || !defaults.SoundEffects || defaults.ShareCursor {
 		t.Fatalf("unexpected defaults: %+v", defaults)
 	}
-	const body = `{"nickname":"  星河🌙  ","avatarColor":"pink","preferredLanIPv4":"172.22.9.44","qualityTarget":"720p60","shareMode":"limited","pauseBackgroundPreview":false,"shareCursor":true,"micMode":"ptt","micDeviceId":"local-mic","micDeviceLabel":"桌面麦克风","soundEffects":false}`
+	const body = `{"nickname":"  星河🌙  ","avatarColor":"pink","preferredLanIPv4":"172.22.9.44","qualityTarget":"720p60","videoEncodingMode":"vp8","shareMode":"limited","pauseBackgroundPreview":false,"shareCursor":true,"micMode":"ptt","micDeviceId":"local-mic","micDeviceLabel":"桌面麦克风","soundEffects":false}`
 	request := localControlRequest(s, "/api/v1/preferences", body)
 	result := httptest.NewRecorder()
 	s.Handler().ServeHTTP(result, request)
@@ -39,7 +39,7 @@ func TestPreferencesPersistAcrossServerInstances(t *testing.T) {
 	}
 	next := New(Config{})
 	loaded := next.preferences.snapshot()
-	if !reflect.DeepEqual(loaded, s.preferences.snapshot()) || loaded.Nickname != "星河🌙" || loaded.AvatarColor != "pink" ||
+	if !reflect.DeepEqual(loaded, s.preferences.snapshot()) || loaded.Nickname != "星河🌙" || loaded.AvatarColor != "pink" || loaded.VideoEncodingMode != "vp8" ||
 		loaded.PauseBackgroundPreview || !loaded.ShareCursor || loaded.SoundEffects || loaded.MicDeviceID != "local-mic" || loaded.MicDeviceLabel != "桌面麦克风" ||
 		loaded.PreferredLANIPv4 != "172.22.9.44" || loaded.ShareMode != "limited" || loaded.QualityTarget != "720p60" || loaded.MicMode != "ptt" {
 		t.Fatalf("preferences did not round-trip: %+v", loaded)
@@ -56,8 +56,13 @@ func TestPreferencesPersistAcrossServerInstances(t *testing.T) {
 	}
 	file, err := os.ReadFile(path)
 	var keys map[string]json.RawMessage
-	if err != nil || json.Unmarshal(file, &keys) != nil || len(keys) != 12 || string(keys["peerHosts"]) != "[]" {
-		t.Fatalf("preference file does not contain the expected twelve fields: %s (%v)", file, err)
+	if err != nil || json.Unmarshal(file, &keys) != nil || len(keys) != 13 || string(keys["peerHosts"]) != "[]" || string(keys["videoEncodingMode"]) != `"vp8"` {
+		t.Fatalf("preference file does not contain the expected fields: %s (%v)", file, err)
+	}
+	result = httptest.NewRecorder()
+	next.Handler().ServeHTTP(result, localControlRequest(next, "/api/v1/preferences", `{"videoEncodingMode":"auto"}`))
+	if result.Code != http.StatusOK || openPreferences(path).snapshot().VideoEncodingMode != "auto" {
+		t.Fatalf("restoring automatic encoding: %d %s", result.Code, result.Body)
 	}
 	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 {
 		t.Fatalf("temporary preference files were not cleaned up: %v %v", files, err)
@@ -75,6 +80,8 @@ func TestPreferencesRejectInvalidPatchesAndRemoteRequests(t *testing.T) {
 		`{"nickname":"` + strings.Repeat("🌙", 21) + `"}`, `{"nickname":"x\u0000y"}`,
 		`{"avatarColor":"#ffffff"}`, `{"preferredLanIPv4":"127.0.0.1"}`, `{"preferredLanIPv4":"100.64.0.1"}`,
 		`{"qualityTarget":"4k"}`, `{"shareMode":"screen"}`, `{"shareCursor":"true"}`, `{"micMode":"other"}`,
+		`{"videoEncodingMode":"h264"}`, `{"videoEncodingMode":""}`, `{"videoEncodingMode":"VP8"}`,
+		`{"videoEncodingMode":null}`, `{"videoEncodingMode":true}`, `{"videoEncodingMode":"auto","videoEncodingMode":"vp8"}`,
 		`{"micDeviceId":"` + strings.Repeat("a", 257) + `"}`, `{"soundEffects":null}`,
 		`{"micDeviceLabel":"` + strings.Repeat("a", 641) + `"}`, `{"micDeviceLabel":"x\u0000y"}`,
 		`{"resumeToken":"secret"}`, `{"roomCode":"secret"}`, `{"peerHosts":null}`, `{"peerHosts":"10.1.1.1"}`, `{"peerHosts":[1]}`,
@@ -125,8 +132,8 @@ func TestPeerPreferencesLoadLegacyAndApplyPersistedChanges(t *testing.T) {
 	}
 	s := New(Config{PreferencesPath: file})
 	initial := s.preferences.snapshot()
-	if initial.Nickname != "旧昵称" || initial.PeerHosts == nil || len(initial.PeerHosts) != 0 {
-		t.Fatalf("legacy preferences did not load with an empty peer list: %+v", initial)
+	if initial.Nickname != "旧昵称" || initial.PeerHosts == nil || len(initial.PeerHosts) != 0 || initial.VideoEncodingMode != "auto" {
+		t.Fatalf("legacy preferences did not retain their settings with new defaults: %+v", initial)
 	}
 	service := &testDiscoveryGeneration{}
 	s.discoveryService = service

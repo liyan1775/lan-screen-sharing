@@ -22,8 +22,7 @@ test('codec preferences reorder browser entries without changing RTX or FEC asso
   assert.equal(chosen[3], rtx);
   assert.equal(caps.getCapabilities().codecs[0], vp8);
   assert.equal(preferScreenCodecs(transceiver, caps, 'vp8'), true);
-  assert.equal(chosen[0], vp8);
-  assert.ok(chosen.includes(h264));
+  assert.deepEqual(chosen, [vp8, rtx, red, fec]);
 });
 
 test('missing, empty or throwing codec APIs leave the browser defaults enabled', () => {
@@ -83,11 +82,8 @@ class FakePC {
   close() { this.connectionState = 'closed'; }
 }
 
-function setup(t) {
-  t.mock.method(globalThis, 'setTimeout', (fn, delay) => {
-    queueMicrotask(fn);
-    return undefined;
-  });
+function setup(t, schedule = fn => queueMicrotask(fn)) {
+  t.mock.method(globalThis, 'setTimeout', schedule);
   const globals = Object.fromEntries(['RTCPeerConnection','RTCRtpSender','RTCRtpReceiver'].map(key => [key, globalThis[key]]));
   Object.assign(globalThis, { RTCPeerConnection:FakePC, RTCRtpSender:caps, RTCRtpReceiver:caps });
   t.after(() => Object.assign(globalThis, globals));
@@ -111,6 +107,150 @@ function setup(t) {
 const mismatch = () => Object.assign(new Error('mismatch'), { code:'SCREEN_RELAY_CODEC_MISMATCH' });
 const offer = (fromPeerId, epoch) => ({ fromPeerId, epoch, description:{type:'offer',sdp:'mock offer'} });
 const failedDecode = (fromPeerId, epoch) => ({ ...offer(fromPeerId, epoch), codecMismatch:true });
+
+test('forced VP8 starts directly, survives churn and restores H264 on the same live tracks', async t => {
+  const { relay, peers, actions, signals, notices } = setup(t);
+  const video = {kind:'video',readyState:'live'}, audio = {kind:'audio',readyState:'live'};
+  await assert.rejects(relay.setEncodingPreference('other'));
+  assert.equal(await relay.setEncodingPreference('vp8'), null);
+  await relay.start(video,audio);
+  const initial = relay.source;
+  assert.equal(initial.pc.codec, vp8);
+  await relay.handle('screen.description', failedDecode('a', initial.epoch));
+  peers.delete('a'); relay.removePeer('a');
+  await relay.start(video,audio);
+  assert.equal(relay.source, initial);
+  assert.equal(await relay.setEncodingPreference('auto'), 'h264');
+  assert.equal(relay.source.videoSender.track, video);
+  assert.equal(relay.source.audioSender.track, audio);
+  assert.equal(await relay.setEncodingPreference('vp8'), 'vp8');
+  assert.equal(relay.source.videoSender.track, video);
+  assert.equal(relay.source.audioSender.track, audio);
+  assert.deepEqual(signals.map(([,id,p]) => [id,p.codecMode,p.codecChange]), [
+    ['b','h264',undefined],['c','h264',undefined],['b','vp8',undefined],['c','vp8',undefined],
+  ]);
+  assert.deepEqual(notices, []);
+  assert.equal(actions.filter(a => a.action === 'start').length, 3);
+  await relay.close();
+});
+
+test('returning to auto honors a known incompatible viewer and restores H264 only after departure', async t => {
+  const { relay, peers } = setup(t);
+  await relay.start({kind:'video',readyState:'live'},null);
+  await relay.handle('screen.description', failedDecode('a', relay.source.epoch));
+  assert.equal(await relay.setEncodingPreference('vp8'), 'vp8');
+  assert.equal(await relay.setEncodingPreference('auto'), 'vp8');
+  peers.delete('a'); relay.removePeer('a');
+  await relay.share.operation;
+  assert.equal(relay.source.codecMode, 'h264');
+  await relay.close();
+});
+
+test('an unavailable forced codec restores the working encoder and leaves capture tracks live', async t => {
+  const { relay } = setup(t);
+  const video = {kind:'video',readyState:'live'}, audio = {kind:'audio',readyState:'live'};
+  await relay.start(video,audio);
+  const working = relay.source;
+  globalThis.RTCRtpSender = {getCapabilities:() => ({codecs:[h264]})};
+  await assert.rejects(relay.setEncodingPreference('vp8'), /VP8/);
+  assert.equal(relay.encodingPreference, 'auto');
+  assert.equal(relay.source, working);
+  assert.equal(relay.source.codecMode, 'h264');
+  assert.equal(relay.source.videoSender.track, video);
+  assert.equal(relay.source.audioSender.track, audio);
+  await relay.close();
+});
+
+test('stopping during a manual restart discards the late answer and never republishes the capture', async t => {
+  const { relay, signals, peers, actions } = setup(t);
+  const video = {kind:'video', readyState:'live'}, audio = {kind:'audio', readyState:'live'};
+  await relay.start(video,audio);
+  const working = relay.source;
+  const request = relay.client.requestScreenRelay;
+  let release;
+  relay.client.requestScreenRelay = payload => payload.action === 'start'
+    ? new Promise(resolve => { release = () => resolve({sessionId:'late',description:{type:'answer',sdp:''}}); })
+    : request(payload);
+  const switching = relay.setEncodingPreference('vp8');
+  while (!release) await Promise.resolve();
+  const candidate = relay.source;
+  assert.notEqual(candidate, working);
+  assert.equal(working.pc.connectionState, 'connected');
+  assert.equal(working.videoSender.track, video);
+  assert.equal(working.audioSender.track, audio);
+  peers.delete('a');
+  relay.removePeer('a');
+  assert.ok(actions.some(action => action.action === 'remove' && action.sessionId === working.sessionId && action.peerId === 'a'));
+  await relay.updateAudio(null);
+  assert.equal(working.audioSender.track, null);
+  await relay.stopSource();
+  assert.equal(working.pc.connectionState, 'closed');
+  assert.equal(candidate.pc.connectionState, 'closed');
+  release();
+  assert.equal(await switching, null);
+  assert.equal(relay.source, null);
+  assert.deepEqual(signals, []);
+  assert.equal(relay.encodingPreference, 'vp8');
+});
+
+test('the viewer keeps its playing stream until the replacement video receives media', async t => {
+  const { relay } = setup(t);
+  const videoTracks = [];
+  relay.onTrack = (_id, _role, track) => videoTracks.push(track);
+  await relay.startView('a','original','vp8');
+  const original = relay.views.get('a');
+  const oldVideo = {kind:'video'};
+  original.pc.ontrack({ track:oldVideo });
+  await relay.startView('a','replacement','vp8');
+  const replacement = relay.views.get('a');
+  const newVideo = Object.assign(new EventTarget(), {kind:'video', muted:true});
+  replacement.pc.ontrack({ track:newVideo });
+  assert.equal(original.pc.connectionState, 'connected');
+  assert.deepEqual(videoTracks, [oldVideo]);
+  newVideo.dispatchEvent(new Event('unmute'));
+  assert.deepEqual(videoTracks, [oldVideo,newVideo]);
+  assert.equal(original.pc.connectionState, 'closed');
+  await relay.close();
+});
+
+test('old upstream waits for late viewer answers and caps the wait if a viewer never replies', async t => {
+  const timers = new Map();
+  const { relay, peers } = setup(t, (fn, delay) => {
+    if (![15000,1200].includes(delay)) return queueMicrotask(fn);
+    const handle = {delay,fn};
+    timers.set(delay, handle);
+    return handle;
+  });
+  t.mock.method(globalThis, 'clearTimeout', handle => {
+    if (handle && timers.get(handle.delay) === handle) timers.delete(handle.delay);
+  });
+  const request = relay.client.requestScreenRelay;
+  relay.client.requestScreenRelay = payload => payload.action === 'receiver'
+    ? Promise.resolve({description:{type:'answer',sdp:'viewer answer'}}) : request(payload);
+  await relay.start({kind:'video',readyState:'live'}, null);
+  const original = relay.source;
+  await relay.setEncodingPreference('vp8');
+  await relay.handle('screen.description', offer('a', relay.source.epoch));
+  peers.delete('c'); relay.removePeer('c');
+  assert.equal(original.pc.connectionState, 'connected');
+  assert.ok(timers.has(15000));
+  assert.ok(!timers.has(1200), 'one more viewer is still gathering candidates');
+  await relay.handle('screen.description', offer('b', relay.source.epoch));
+  await timers.get(1200).fn();
+  await Promise.resolve();
+  assert.equal(original.pc.connectionState, 'closed');
+  assert.equal(timers.size, 0);
+
+  const second = relay.source;
+  await relay.setEncodingPreference('auto');
+  await relay.handle('screen.description', offer('a', relay.source.epoch));
+  assert.ok(!timers.has(1200));
+  await timers.get(15000).fn();
+  await Promise.resolve();
+  assert.equal(second.pc.connectionState, 'closed');
+  assert.ok(relay.source.started);
+  await relay.close();
+});
 
 test('a viewer offering only Constrained Baseline gets a compatible encoder before VP8; departure restores High', async t => {
   const { relay, pending, peers, signals } = setup(t);

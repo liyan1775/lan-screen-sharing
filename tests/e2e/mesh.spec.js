@@ -160,7 +160,7 @@ async function shareSyntheticScreen(page) {
   await page.locator('#settings-dialog [data-close-dialog]').click();
   await page.locator('#start-share').click();
   await page.locator('#open-settings').click();
-  await page.locator('.settings-section > summary').click();
+  if (!await page.locator('.settings-section').evaluate(node => node.open)) await page.locator('.settings-section > summary').click();
   await page.locator('#manual-verify-start').click();
   await page.locator('#settings-dialog [data-close-dialog]').click();
 }
@@ -240,6 +240,108 @@ async function activeVideoCodec(page, codec, direction, requiredProfile = '') {
   assert.fail(`No active ${direction} ${codec} video was observed`);
 }
 
+test('saved encoding preference starts in VP8 and switches all live viewers using the original capture', async t => withScenario(t, {}, async ({host, viewers}) => {
+  const mode = host.getByRole('combobox', { name:'视频编码模式（排障用）', exact:true });
+  const reminder = host.locator('[aria-labelledby="sharing-settings-title"] #vp8ModeReminder');
+  const restore = reminder.getByRole('button', { name:'恢复自动编码', exact:true });
+  await openDiagnostics(host);
+  assert.equal(await mode.inputValue(), 'auto');
+  assert.equal(await reminder.isVisible(), false);
+  const saved = host.waitForResponse(response => response.url().endsWith('/api/v1/preferences') && response.request().method() !== 'GET');
+  await mode.selectOption('vp8');
+  assert.equal((await saved).status(), 200);
+  await reloadWithUnloadCheck(host, true);
+  await host.locator('body[data-stage="voice"]').waitFor();
+  await openDiagnostics(host);
+  assert.equal(await mode.inputValue(), 'vp8');
+  await restore.waitFor();
+  await host.locator('#settings-dialog [data-close-dialog]').click();
+  await shareSyntheticScreen(host);
+  async function verifyStream(codec, pages) {
+    await Promise.all([
+      activeVideoCodec(host, codec, 'outbound-rtp'),
+      ...pages.map(page => activeVideoCodec(page, codec, 'inbound-rtp')),
+    ]);
+    await Promise.all(pages.map(async page => {
+      const player = page.locator('#remote-screen');
+      const first = await player.evaluate(video => video.getVideoPlaybackQuality().totalVideoFrames);
+      await page.waitForFunction(frames => {
+        const video = document.querySelector('#remote-screen');
+        return !video.paused && video.videoWidth > 0 && video.getVideoPlaybackQuality().totalVideoFrames > frames;
+      }, first);
+      // Both generations can be connected during handover. Check the tracks
+      // actually attached to the room's player and shared-audio element.
+      const playing = await page.waitForFunction(async codec => {
+        const video = document.querySelector('#remote-screen').srcObject?.getVideoTracks()[0];
+        const audio = document.querySelector('audio[data-track-role="systemAudio"]')?.srcObject?.getAudioTracks()[0];
+        for (const [index, pc] of window.__lanScreenTest.pcs.entries()) {
+          if (pc.connectionState !== 'connected') continue;
+          const receivers = pc.getReceivers();
+          if (![video,audio].every(track => track && receivers.some(receiver => receiver.track === track))) continue;
+          const reports = await pc.getStats();
+          if ([...reports.values()].some(row => row.type === 'inbound-rtp' && row.framesDecoded > 0 &&
+            reports.get(row.codecId)?.mimeType?.toLowerCase() === 'video/' + codec.toLowerCase())) return {index};
+        }
+        return false;
+      }, codec);
+      const {index} = await playing.jsonValue();
+      const isAudio = row => row.pc === index && row.type === 'inbound-rtp' && row.kind === 'audio' && row.state === 'connected';
+      const rows = await waitForActualPCStats(page, rows => rows.some(row => isAudio(row) && row.bytes > 0), 'system audio received alongside screen video');
+      const audio = rows.find(isAudio);
+      await waitForActualPCStats(page, rows => rows.some(row => row.pc === index && row.type === 'inbound-rtp' &&
+        row.kind === 'audio' && row.bytes > audio.bytes && row.state === 'connected'), 'system audio continues on the live video connection');
+    }));
+    await host.waitForFunction(() => {
+      const {captures, pcs} = window.__lanScreenTest;
+      const tracks = captures.find(capture => capture.type === 'display').tracks;
+      return pcs.some(pc => pc.connectionState === 'connected' && tracks.every(track =>
+        track.readyState === 'live' && pc.getSenders().some(sender => sender.track === track)));
+    });
+    assert.equal(await host.evaluate(() => window.__lanScreenTest.captures.filter(capture => capture.type === 'display-request').length), 1);
+  }
+  async function verifyCopiedPreference(label) {
+    await host.evaluate(() => {
+      window.__encodingReport = '';
+      Object.defineProperty(navigator, 'clipboard', { configurable:true, value:{
+        writeText:async text => { window.__encodingReport = text; },
+      } });
+    });
+    await host.locator('#copy-media-diagnostics').click();
+    await host.waitForFunction(text => window.__encodingReport.split('\n').some(line => line === '本机编码偏好：' + text), label);
+  }
+  await verifyStream('VP8', viewers);
+  await openDiagnostics(host);
+  await verifyCopiedPreference('兼容模式（仅 VP8）');
+  await Promise.all(viewers.map(page => page.evaluate(() => {
+    window.__codecNotices = [];
+    const toast = document.querySelector('#watch-toast');
+    new MutationObserver(() => { if (toast.textContent) window.__codecNotices.push(toast.textContent); })
+      .observe(toast, {subtree:true, childList:true, characterData:true});
+  })));
+  await restore.click();
+  assert.equal(await mode.isDisabled(), true);
+  assert.equal(await restore.isDisabled(), true);
+  await verifyStream('H264', viewers);
+  await reminder.waitFor({ state:'hidden' });
+  assert.equal(await mode.inputValue(), 'auto');
+  await verifyCopiedPreference('自动（优先硬件 H.264）');
+  await mode.selectOption('vp8');
+  await verifyStream('VP8', viewers);
+  for (const page of viewers) {
+    const notices = await page.evaluate(() => window.__codecNotices.filter(text => /编码|VP8|H\.264/.test(text)));
+    for (const text of notices) {
+      assert.match(text, /分享者/);
+      assert.doesNotMatch(text, /不兼容|无法使用|已离开房间/);
+    }
+  }
+  await restore.waitFor();
+  await viewers[1].locator('#leave-room').click();
+  await host.waitForFunction(() => document.querySelectorAll('#members .member-seat:not([data-empty="true"])').length === 2);
+  await verifyStream('VP8', [viewers[0]]);
+  await restore.click();
+  await verifyStream('H264', [viewers[0]]);
+}));
+
 test('a late Constrained Baseline-only viewer decodes video and remaining members recover the original profile', async t => withScenario(t, {lateViewerCodec:'baseline',captureWidth:1920,captureHeight:1080}, async ({host, viewers, joinSecondViewer}) => {
   const [viewer, limited] = viewers;
   await shareSyntheticScreen(host);
@@ -287,6 +389,15 @@ test('H264 forwarding falls back for a named VP8-only viewer and restores on dep
   ]);
   t.diagnostic('VP8: ' + JSON.stringify(fallback.slice(0,3)));
   await waitForActualPCStats(viewer, rows => rows.some(row => row.pc === voice.pc && row.type === 'inbound-rtp' && row.kind === 'audio' && row.state === 'connected' && row.bytes > voice.bytes), 'the original microphone link stays connected across fallback');
+  await openDiagnostics(host);
+  await host.locator('#videoEncodingMode').selectOption('vp8');
+  await host.locator('#restoreAutoEncoding').click();
+  const autoFallback = host.locator('#settings-toast').filter({hasText:/自动.*VP8/});
+  await autoFallback.waitFor();
+  assert.equal(await host.locator('#videoEncodingMode').inputValue(), 'auto');
+  assert.equal(await host.locator('#vp8ModeReminder').isVisible(), false);
+  await Promise.all([activeVideoCodec(host,'VP8','outbound-rtp'), ...viewers.map(page => activeVideoCodec(page,'VP8','inbound-rtp'))]);
+  await host.locator('#settings-dialog [data-close-dialog]').click();
   await incompatible.locator('#leave-room').click();
   const restored = `「${member}」已离开房间，已自动切回 H.264 优先模式。`;
   await Promise.all([host, viewer].map(page => page.locator('#watch-toast').filter({hasText:restored}).waitFor()));

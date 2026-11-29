@@ -36,8 +36,11 @@ function colorContrast({color, backgroundColor}, label) {
 }
 
 async function checkSettingsSelects(page) {
-  const ids = ['network-interface','mic-device','mic-mode','share-mode','quality-target'];
+  const ids = ['network-interface','mic-device','mic-mode','share-mode','quality-target','videoEncodingMode'];
   assert.deepEqual(await page.locator('#settings-dialog select').evaluateAll(nodes => nodes.map(node => node.id)), ids);
+  const details = page.locator('#settings-dialog details.settings-section');
+  const wasOpen = await details.evaluate(node => node.open);
+  if (!wasOpen) await details.locator(':scope > summary').click();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('DOM.enable');
   await cdp.send('CSS.enable');
@@ -86,6 +89,7 @@ async function checkSettingsSelects(page) {
     await cdp.detach();
     await page.evaluate(() => document.querySelectorAll('[data-contrast-fixture]').forEach(option => option.remove()));
     await page.emulateMedia({colorScheme:originalTheme});
+    if (!wasOpen) await details.locator(':scope > summary').click();
   }
 }
 
@@ -349,7 +353,7 @@ async function runHig(after) {
   await host.locator('input[value="teal"]').check();
   await capture(host,'28-entry-identity-dark');await axe(host,'identity and network dark');
   await checkSettingsSelects(host);
-  evidence.checks.push({check:'all five settings selects and their enabled and disabled options retain opaque 4.5:1 contrast in light and dark, including hover',passed:true});
+  evidence.checks.push({check:'all six settings selects and their enabled and disabled options retain opaque 4.5:1 contrast in light and dark, including hover',passed:true});
   await closeSettings(host);
   assert.equal(await host.locator('#entry-identity-name').textContent(),'小雨🌙');
   assert.equal(await host.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),true);
@@ -1062,6 +1066,27 @@ async function runHig(after) {
   await editing.locator('#mic-device').selectOption('desk-mic');
   assert.equal(await microphoneRequests(editing),0);
   await editing.locator('#share-mode').selectOption('limited');
+  const details = editing.locator('details.settings-section');
+  assert.equal(await editing.locator('#vp8ModeReminder').isVisible(), false);
+  if (!await details.evaluate(node => node.open)) await details.locator(':scope > summary').click();
+  await details.getByRole('combobox', {name:'视频编码模式（排障用）', exact:true}).selectOption('vp8');
+  await editing.locator('#restoreAutoEncoding').waitFor();
+  for (const theme of ['dark', 'light']) {
+    await editing.emulateMedia({colorScheme:theme});
+    await editing.locator('#videoEncodingMode').scrollIntoViewIfNeeded();
+    await capture(editing, 'encoding-mode-' + theme + '-390');
+    await axe(editing, '兼容编码选择 ' + theme + ' 390');
+    await editing.locator('#restoreAutoEncoding').scrollIntoViewIfNeeded();
+    await capture(editing, 'encoding-reminder-' + theme + '-390');
+    await axe(editing, '恢复自动编码 ' + theme + ' 390');
+    for (const selector of ['#videoEncodingMode', '#vp8ModeReminder', '#restoreAutoEncoding']) {
+      const rect = await editing.locator(selector).boundingBox();
+      assert.ok(rect.width > 0 && rect.x >= 0 && rect.x + rect.width <= 390, theme + ' ' + selector + ' fits the viewport');
+    }
+  }
+  await details.locator(':scope > summary').click();
+  assert.equal(await editing.locator('#videoEncodingMode').isVisible(), false);
+  assert.equal(await editing.locator('#restoreAutoEncoding').isVisible(), true);
   await editing.locator('#pause-background-preview').uncheck();
   await editing.locator('#share-cursor').check();
   await editing.locator('#nickname').fill('  日落🌇  ');
@@ -1087,6 +1112,9 @@ async function runHig(after) {
   assert.equal(await persisted.locator('#mic-device option:checked').textContent(),'桌面麦克风');
   assert.equal(await microphoneRequests(persisted),0);
   assert.equal(await persisted.locator('#share-mode').inputValue(),'limited');
+  assert.equal(reopened.bootstrap.preferences.videoEncodingMode, 'vp8');
+  assert.equal(await persisted.locator('#videoEncodingMode').inputValue(), 'vp8');
+  assert.equal(await persisted.locator('#restoreAutoEncoding').isVisible(), true);
   assert.equal(await persisted.locator('#pause-background-preview').isChecked(),false);
   assert.equal(await persisted.locator('#share-cursor').isChecked(),true);
   assert.equal(await persisted.locator('#sound-effects').isChecked(),false);

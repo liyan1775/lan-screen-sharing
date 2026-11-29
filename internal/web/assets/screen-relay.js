@@ -80,7 +80,7 @@ export function preferScreenCodecs(transceiver, capabilities, mode, viewerProfil
     });
     if (!ranked.some(item => item.rank < 10)) return 'unavailable';
     ranked.sort((a, b) => a.rank - b.rank);
-    if (viewerProfiles) {
+    if (viewerProfiles || mode === 'vp8') {
       const repair = codecs.filter(codec => ['video/rtx','video/red','video/ulpfec','video/flexfec-03'].includes(mime(codec)));
       transceiver.setCodecPreferences([ranked[0].codec, ...repair]);
     } else transceiver.setCodecPreferences(ranked.map(item => item.codec));
@@ -92,7 +92,9 @@ export class ScreenRelay {
   constructor(client, { peerIds, presenter, applyQuality, onTrack, onViewClosed, onError, onCodecChange = () => {}, onSourceClosed = () => {} }) {
     Object.assign(this, { client, peerIds, presenter, applyQuality, onTrack, onViewClosed, onError, onCodecChange, onSourceClosed });
     this.share = null;
+    this.encodingPreference = 'auto';
     this.source = null;
+    this.previousSource = null;
     this.views = new Map();
     this.presenterHasAudio = false;
     this.retiredViewEpochs = new Map();
@@ -101,17 +103,96 @@ export class ScreenRelay {
   async start(video, audio) {
     if (this.share?.video === video) {
       const share = this.share;
-      if (!this.source?.started) await (share.operation ?? this.maybeRestore(share) ?? this.runSource(share));
-      if (this.share === share) await this.updateAudio(audio);
+      share.audio = audio;
+      if (share.operation) await share.operation;
+      if (this.share === share && !this.source?.started && this.peerIds().length && video.readyState !== 'ended') {
+        await (share.operation ?? this.maybeRestore(share) ?? this.runSource(share));
+      }
+      if (this.share === share) await this.updateAudio(share.audio);
       return;
     }
     const previous = this.stopSource();
-    const share = { video, audio, mode:'h264', incompatibleH264Peers:new Set(), restored:false };
+    const share = { video, audio, mode:this.encodingPreference === 'vp8' ? 'vp8' : 'h264', incompatibleH264Peers:new Set(), restored:false };
     this.share = share;
     await this.runSource(share, previous);
   }
 
-  runSource(share, previous = this.stopTransport()) {
+  async setEncodingPreference(preference) {
+    if (!['auto','vp8'].includes(preference)) throw new Error('视频编码模式无效。');
+    if (this.encodingSwitch) {
+      await this.encodingSwitch.catch(() => {});
+      return this.setEncodingPreference(preference);
+    }
+    const operation = this.switchEncodingPreference(preference);
+    this.encodingSwitch = operation;
+    try { return await operation; }
+    finally { this.encodingSwitch = null; }
+  }
+
+  async switchEncodingPreference(preference) {
+    const previous = this.encodingPreference;
+    const current = this.share;
+    if (previous === preference) {
+      await current?.operation;
+      return this.source?.started ? this.source.codecMode : null;
+    }
+    this.encodingPreference = preference;
+    if (!current) return null;
+
+    // A fresh share identity invalidates late negotiations for the old epoch.
+    // Keep the capture tracks and any known viewer constraints for auto mode.
+    const limited = current.incompatibleH264Peers.size > 0;
+    const profiles = limited ? (previous === 'vp8' ? current.autoProfiles : current.viewerProfiles) : null;
+    const share = {
+      video:current.video, audio:current.audio, incompatibleH264Peers:current.incompatibleH264Peers,
+      restored:false, fallbackReason:limited ? 'peer' : null, autoProfiles:profiles,
+      mode:preference === 'vp8' || (limited && !profiles) ? 'vp8' : 'h264',
+      viewerProfiles:preference === 'auto' ? profiles : null,
+    };
+    this.share = share;
+    if (!this.peerIds().length || share.video.readyState === 'ended') return null;
+    if (this.source?.started) {
+      void this.releasePreviousSource();
+      this.previousSource = this.source;
+      this.source = null;
+    }
+    share.switching = true;
+    try {
+      try {
+        await this.runSource(share);
+      } catch (error) {
+        // A previously negotiated H.264 profile can disappear after a driver change.
+        if (this.share !== share || !share.viewerProfiles) throw error;
+        share.viewerProfiles = null;
+        share.mode = 'vp8';
+        await this.runSource(share);
+      }
+    } catch (error) {
+      if (this.share !== share) return null;
+      this.encodingPreference = previous;
+      // A failed switch must leave an existing capture usable.
+      const restored = { ...current, audio:share.audio, fallbackSource:null, switching:false };
+      this.share = restored;
+      if (this.previousSource && this.previousSource.pc.connectionState !== 'failed') {
+        this.source = this.previousSource;
+        this.previousSource = null;
+        this.announce();
+      } else if (this.peerIds().length && restored.video.readyState !== 'ended') {
+        await this.releasePreviousSource();
+        await this.runSource(restored);
+        if (this.share === restored) this.announce();
+      }
+      throw error;
+    } finally {
+      share.switching = false;
+    }
+    await this.maybeRestore(share);
+    if (this.share !== share || !this.source?.started) return null;
+    this.announce();
+    return this.source.codecMode;
+  }
+
+  runSource(share, previous = this.stopCurrentTransport()) {
     const operation = this.openSource(share, previous);
     share.operation = operation;
     const clear = () => { if (share.operation === operation) share.operation = null; };
@@ -138,7 +219,7 @@ export class ScreenRelay {
       if (this.source !== source) return;
       const video = pc.addTransceiver('video', { direction:'sendonly' });
       const preference = preferScreenCodecs(video, globalThis.RTCRtpSender, share.mode, share.viewerProfiles);
-      if (preference === 'unavailable' || (share.viewerProfiles && preference !== true)) {
+      if (preference === 'unavailable' || ((share.viewerProfiles || this.encodingPreference === 'vp8') && preference !== true)) {
         if (share.mode === 'h264') throw new Error(CODEC_MISMATCH);
         throw new Error('当前浏览器无法使用兼容编码 VP8。');
       }
@@ -174,15 +255,17 @@ export class ScreenRelay {
     })();
     try {
       await source.ready;
+      if (this.source !== source) return;
       if (source.failure) throw source.failure;
       source.started = true;
+      if (source.audioSender.track !== share.audio) await source.audioSender.replaceTrack(share.audio);
     } catch (error) {
       if (this.source !== source) return;
       if (share.mode === 'h264' && !share.viewerProfiles && (source.codecMode === 'h264' || error.message === CODEC_MISMATCH)) {
         await this.fallback(share, source);
         return;
       }
-      await this.stopTransport();
+      await this.stopCurrentTransport();
       throw source.failure ?? error;
     }
   }
@@ -211,7 +294,7 @@ export class ScreenRelay {
       share.mode = 'vp8';
       await this.runSource(share);
       if (this.share !== share || !this.source?.started) return;
-      this.publishCodecChange(change);
+      if (!share.switching) this.publishCodecChange(change);
     } finally {
       delete share.fallbackSource;
       void this.maybeRestore(share)?.catch(this.onError);
@@ -219,7 +302,7 @@ export class ScreenRelay {
   }
 
   maybeRestore(share) {
-    if (this.share !== share || share.video.readyState === 'ended' || !this.peerIds().length
+    if (this.share !== share || share.switching || this.encodingPreference === 'vp8' || share.video.readyState === 'ended' || !this.peerIds().length
       || share.fallbackSource || share.incompatibleH264Peers.size || share.fallbackReason !== 'peer'
       || share.restored || !share.departedPeerId) return;
     share.restored = true; // One recovery attempt per capture, even if another viewer fails.
@@ -239,6 +322,15 @@ export class ScreenRelay {
   announce(peerId, change) {
     const source = this.source;
     if (!source?.started || source.video.readyState === 'ended') return;
+    const previous = this.previousSource;
+    if (previous && !peerId && previous.replacementEpoch !== source.epoch) {
+      previous.replacementEpoch = source.epoch;
+      previous.awaitingViewers = new Set(this.peerIds());
+      clearTimeout(previous.playoutTimer);
+      // Budget for the viewer's 5s candidate gathering and the relay's 8s
+      // answer request, even when a viewer disappears without a leave event.
+      previous.deadlineTimer ??= setTimeout(() => void this.releasePreviousSource(), 15000);
+    }
     const payload = { epoch:source.epoch, codecMode:change?.reason === 'restored' ? 'h264' : change ? 'vp8' : source.codecMode };
     if (change) {
       payload.codecChange = change.reason;
@@ -249,7 +341,8 @@ export class ScreenRelay {
 
   async updateAudio(track) {
     if (this.share) this.share.audio = track;
-    if (this.source?.started) await this.source.audioSender.replaceTrack(track);
+    await Promise.all([this.source, this.previousSource].filter(source => source?.started)
+      .map(source => source.audioSender.replaceTrack(track)));
   }
 
   async stopSource() {
@@ -258,9 +351,36 @@ export class ScreenRelay {
   }
 
   async stopTransport() {
+    await Promise.all([this.stopCurrentTransport(), this.releasePreviousSource()]);
+  }
+
+  releasePreviousSource() {
+    const source = this.previousSource;
+    this.previousSource = null;
+    if (source) {
+      clearTimeout(source.deadlineTimer);
+      clearTimeout(source.playoutTimer);
+      return this.disposeSource(source);
+    }
+  }
+
+  finishViewerHandover(peerId) {
+    const previous = this.previousSource;
+    if (previous?.awaitingViewers?.delete(peerId) && !previous.awaitingViewers.size) {
+      // Signaling confirms the answer was sent. Give receivers time to connect
+      // and receive a video frame before shutting down their former transport.
+      previous.playoutTimer = setTimeout(() => void this.releasePreviousSource(), 1200);
+    }
+  }
+
+  async stopCurrentTransport() {
     const source = this.source; this.source = null;
     if (!source) return;
     this.onSourceClosed();
+    await this.disposeSource(source);
+  }
+
+  async disposeSource(source) {
     source.abort.abort();
     await Promise.allSettled(source.pc.getSenders().map(sender => sender.replaceTrack(null)));
     source.pc.close();
@@ -299,7 +419,10 @@ export class ScreenRelay {
         if (this.source !== source || !this.peerIds().includes(peerId)) return;
         throw error;
       }
-      if (this.source === source && this.peerIds().includes(peerId)) this.client.sendSignal(type,peerId,{epoch:source.epoch,description:result.description});
+      if (this.source === source && this.peerIds().includes(peerId)) {
+        this.client.sendSignal(type,peerId,{epoch:source.epoch,description:result.description});
+        if (this.previousSource?.replacementEpoch === source.epoch) this.finishViewerHandover(peerId);
+      }
     } else {
       const view = this.views.get(peerId);
       if (view?.epoch === payload.epoch) await view.pc.setRemoteDescription(payload.description);
@@ -313,9 +436,11 @@ export class ScreenRelay {
       const retired = this.retiredViewEpochs.get(peerId) ?? [];
       this.retiredViewEpochs.set(peerId, [...retired.slice(-7), previous.epoch]);
     }
-    this.closeView(peerId);
+    const playing = previous?.publishedVideo ? previous : previous?.playing;
+    if (previous && previous !== playing) this.disposeView(previous);
+    if (playing) clearTimeout(playing.firstFrameCheck);
     const pc = new RTCPeerConnection({iceServers:[]});
-    const view = {pc,epoch}; this.views.set(peerId,view);
+    const view = {pc,epoch,playing}; this.views.set(peerId,view);
     const video = pc.addTransceiver('video',{direction:'recvonly'});
     if (codecMode) preferScreenCodecs(video, globalThis.RTCRtpReceiver, codecMode);
     pc.addTransceiver('audio',{direction:'recvonly'});
@@ -325,7 +450,20 @@ export class ScreenRelay {
       if (isVideo && codecMode === 'h264') {
         view.firstFrameCheck = setTimeout(() => void this.checkFirstFrame(peerId, view), 4000);
       }
-      if (isVideo) this.onTrack(peerId, 'screenVideo', event.track);
+      if (isVideo) {
+        const publish = () => {
+          if (this.views.get(peerId) !== view || view.publishedVideo) return;
+          view.publishedVideo = true;
+          this.onTrack(peerId, 'screenVideo', event.track);
+          if (view.playing) {
+            this.disposeView(view.playing);
+            view.playing = null;
+            this.publishViewAudio(peerId, view);
+          }
+        };
+        if (view.playing && event.track.muted) event.track.addEventListener('unmute', publish, {once:true});
+        else publish();
+      }
       else {
         // The relay always negotiates an audio slot, even during silent sharing.
         view.audioTrack = event.track;
@@ -359,12 +497,20 @@ export class ScreenRelay {
   closeView(peerId) {
     const view = this.views.get(peerId);
     if (!view) return;
-    this.views.delete(peerId); clearTimeout(view.firstFrameCheck); view.pc.close(); this.onViewClosed(peerId);
+    this.views.delete(peerId);
+    if (view.playing) this.disposeView(view.playing);
+    this.disposeView(view);
+    this.onViewClosed(peerId);
+  }
+
+  disposeView(view) {
+    clearTimeout(view.firstFrameCheck);
+    view.pc.close();
   }
 
   publishViewAudio(peerId, view) {
     const track = view?.audioTrack;
-    if (!this.presenterHasAudio || peerId !== this.presenter() || !track || track.readyState === 'ended' || view.publishedAudio === track) return;
+    if (view?.playing || !this.presenterHasAudio || peerId !== this.presenter() || !track || track.readyState === 'ended' || view.publishedAudio === track) return;
     view.publishedAudio = track;
     this.onTrack(peerId, 'systemAudio', track);
   }
@@ -379,7 +525,10 @@ export class ScreenRelay {
   removePeer(peerId, departed = true) {
     this.closeView(peerId);
     this.retiredViewEpochs.delete(peerId);
-    if (this.source?.sessionId) void this.client.requestScreenRelay({action:'remove',sessionId:this.source.sessionId,peerId}).catch(() => {});
+    for (const source of [this.source, this.previousSource]) {
+      if (source?.sessionId) void this.client.requestScreenRelay({action:'remove',sessionId:source.sessionId,peerId}).catch(() => {});
+    }
+    this.finishViewerHandover(peerId);
     if (departed && this.share?.incompatibleH264Peers.delete(peerId)) {
       this.share.departedPeerId = peerId;
       void this.maybeRestore(this.share)?.catch(this.onError);

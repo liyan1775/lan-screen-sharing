@@ -3,6 +3,26 @@ import assert from 'node:assert/strict';
 import { RoomClient } from '../../internal/web/assets/client.js';
 import { createPreferenceWriter, displayMemberName, nicknameDraft, paintAvatar } from '../../internal/web/assets/preferences.js';
 
+test('video encoding mode defaults to auto, persists both choices, and rejects invalid values', async () => {
+  const sent = [];
+  const writer = createPreferenceWriter({onError: assert.fail, save: async patch => { sent.push(patch); return patch; }});
+  writer.restore({nickname: '旧设置'});
+  assert.equal(writer.values.videoEncodingMode, 'auto');
+  writer.set({videoEncodingMode: 'vp8'});
+  assert.equal(await writer.flush(), true);
+  const reloaded = createPreferenceWriter({onError: assert.fail, save: async patch => { sent.push(patch); return patch; }});
+  reloaded.restore(sent[0]);
+  assert.equal(reloaded.values.videoEncodingMode, 'vp8');
+  for (const value of ['', 'VP8', 'h264', null, true]) {
+    assert.throws(() => reloaded.set({nickname: '无效请求', videoEncodingMode: value}), /无效的视频编码模式/);
+  }
+  assert.equal(reloaded.values.nickname, '');
+  assert.equal(reloaded.values.videoEncodingMode, 'vp8');
+  reloaded.set({videoEncodingMode: 'auto'});
+  assert.equal(await reloaded.flush(), true);
+  assert.deepEqual(sent, [{videoEncodingMode: 'vp8'}, {videoEncodingMode: 'auto'}]);
+});
+
 test('preferences restore false values and serialize patches without losing edits from an in-flight save', async () => {
   const patches = [];
   let finishFirst;

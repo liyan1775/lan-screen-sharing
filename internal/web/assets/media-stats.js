@@ -6,6 +6,10 @@ const measure = (value, digits, unit) => Number.isFinite(value) ? `${value.toFix
 const rate = value => Number.isFinite(value) ? measure(value / 1_000_000, 1, ' Mbps') : '未报告';
 const codecName = row => row.codecProfile || row.codec || '未报告';
 
+export function formatEncodingPreference(mode = 'auto') {
+  return '本机编码偏好：' + (mode === 'vp8' ? '兼容模式（仅 VP8）' : '自动（优先硬件 H.264）');
+}
+
 function acceleration(row) {
   const sending = isSending(row);
   const efficient = sending ? row.powerEfficientEncoder : row.powerEfficientDecoder;
@@ -110,14 +114,14 @@ export function formatVideoMeasurements(row, { history = false, firstSample = fa
   return lines.filter(Boolean).join(history ? ' / ' : '\n  ');
 }
 
-export function formatMediaDiagnostics({ track, rows = [], target = '', shareCursor = false, visibility = '', audio = '' }) {
+export function formatMediaDiagnostics({ track, rows = [], target = '', videoEncodingMode, shareCursor = false, visibility = '', audio = '' }) {
   const settings = track?.getSettings?.() ?? {};
   const cursor = ['never', 'always', 'motion'].includes(settings.cursor) ? settings.cursor : '未报告';
   const cap = QUALITY[target]?.bitrate;
   const detail = rows.filter(row => row.role === 'screenVideo').map((row, index) =>
     `连接 ${index + 1} · ${formatActualStats(row)}\n  ${formatVideoMeasurements(row, { cap })}`);
   return [`我的共享目标：${target}（设置值，非实测）${cap ? ` · 码率上限 ${cap / 1_000_000} Mbps` : ''} · 页面：${['visible', 'hidden'].includes(visibility) ? visibility : '未报告'}`,
-    formatCaptureStats(track, rows) || '当前没有本机共享画面',
+    formatEncodingPreference(videoEncodingMode), formatCaptureStats(track, rows) || '当前没有本机共享画面',
     `本机共享鼠标请求：${shareCursor ? '显示' : '隐藏'}；浏览器实际设置：${cursor}`,
     detail.length ? '当前视频快照' : '尚无实际视频连接统计', ...detail,
     '实际发送码率按采样区间内发送的字节数计算。突发关键帧时，短区间的平均码率可能高于用户上限。', audio].filter(Boolean).join('\n');

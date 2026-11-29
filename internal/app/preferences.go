@@ -27,6 +27,7 @@ type Preferences struct {
 	PeerHosts              []string `json:"peerHosts"`
 	PreferredLANIPv4       string   `json:"preferredLanIPv4"`
 	QualityTarget          string   `json:"qualityTarget"`
+	VideoEncodingMode      string   `json:"videoEncodingMode"`
 	ShareMode              string   `json:"shareMode"`
 	PauseBackgroundPreview bool     `json:"pauseBackgroundPreview"`
 	ShareCursor            bool     `json:"shareCursor"`
@@ -53,7 +54,7 @@ func openPreferences(path string) *preferenceStore {
 	}
 	store := &preferenceStore{path: path, data: Preferences{
 		Profile: protocol.Profile{AvatarColor: "blue"}, QualityTarget: "1080p60", PeerHosts: []string{},
-		ShareMode: "combined", PauseBackgroundPreview: true, MicMode: "open", SoundEffects: true,
+		VideoEncodingMode: "auto", ShareMode: "combined", PauseBackgroundPreview: true, MicMode: "open", SoundEffects: true,
 	}}
 	if file, err := os.Open(path); err == nil {
 		defer file.Close()
@@ -126,6 +127,7 @@ func decodePreferences(input io.Reader, next Preferences) (Preferences, error) {
 	fields := map[string]any{
 		"nickname": &next.Nickname, "avatarColor": &next.AvatarColor,
 		"preferredLanIPv4": &next.PreferredLANIPv4, "peerHosts": &peerHosts, "qualityTarget": &next.QualityTarget,
+		"videoEncodingMode": &next.VideoEncodingMode,
 		"shareMode": &next.ShareMode, "pauseBackgroundPreview": &next.PauseBackgroundPreview,
 		"shareCursor": &next.ShareCursor, "micMode": &next.MicMode,
 		"micDeviceId": &next.MicDeviceID, "micDeviceLabel": &next.MicDeviceLabel, "soundEffects": &next.SoundEffects,
@@ -153,6 +155,7 @@ func decodePreferences(input io.Reader, next Preferences) (Preferences, error) {
 		!protocol.ValidAvatarColor(next.AvatarColor) ||
 		(next.PreferredLANIPv4 != "" && !validPrivateIPv4(next.PreferredLANIPv4)) ||
 		(next.QualityTarget != "1080p60" && next.QualityTarget != "720p60" && next.QualityTarget != "720p30") ||
+		(next.VideoEncodingMode != "auto" && next.VideoEncodingMode != "vp8") ||
 		(next.ShareMode != "combined" && next.ShareMode != "limited") ||
 		(next.MicMode != "open" && next.MicMode != "ptt") ||
 		len(next.MicDeviceID) > 256 || strings.ContainsFunc(next.MicDeviceID, unicode.IsControl) ||

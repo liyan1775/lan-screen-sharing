@@ -6,7 +6,7 @@ import { bindLocalConnectionLifecycle, guardRoomUnload } from './connection-life
 import { setPreviewStream } from './preview-playback.js';
 import { PageLease } from './page-lease.js';
 import { bindScreenFullscreen } from './fullscreen.js';
-import { formatCaptureStats, formatVideoLinks, formatPerformanceHint, formatMediaDiagnostics } from './media-stats.js';
+import { formatCaptureStats, formatVideoLinks, formatPerformanceHint, formatMediaDiagnostics, formatEncodingPreference } from './media-stats.js';
 import { bindPeerHosts, createRoomBrowser } from './room-browser.js';
 import { formatSystemAudioDiagnostics, CAPTURE_SOURCE_NOTE, WINDOW_VIDEO_ONLY_NOTE } from './system-audio-isolation.js';
 import { bindPlayerPointer } from './player-pointer.js';
@@ -108,6 +108,7 @@ let statsContext = '';
 let statsGeneration = 0;
 let statsInputs = [];
 let qualityUpdate = null;
+let encodingChanging = false;
 let speakingTimer = null;
 let activeToast = null, errorContext = '', uiPhase = '';
 let baseStatus = ['正在连接本机服务…', 'connecting'];
@@ -301,6 +302,8 @@ function restorePreferences(saved) {
   avatarInputs.forEach(input => { input.checked = input.value === values.avatarColor; });
   ui.quality.value = values.qualityTarget;
   ui.shareMode.value = values.shareMode;
+  void media.relay.setEncodingPreference(values.videoEncodingMode);
+  renderEncodingMode();
   $('#pause-background-preview').checked = media.pauseBackgroundPreview = values.pauseBackgroundPreview;
   $('#share-cursor').checked = values.shareCursor;
   $('#sound-effects').checked = values.soundEffects;
@@ -960,6 +963,37 @@ function setQualityTarget(quality) {
   return update;
 }
 ui.quality.addEventListener('change', () => setQualityTarget(ui.quality.value));
+function renderEncodingMode() {
+  const mode = preferences.values.videoEncodingMode;
+  $('#videoEncodingMode').value = mode;
+  $('#videoEncodingMode').disabled = encodingChanging;
+  $('#restoreAutoEncoding').disabled = encodingChanging;
+  $('#vp8ModeReminder').hidden = mode !== 'vp8';
+}
+
+async function changeEncodingMode(mode) {
+  if (encodingChanging || mode === preferences.values.videoEncodingMode) return;
+  const notice = noticeInCurrentView();
+  encodingChanging = true;
+  $('#videoEncodingMode').disabled = $('#restoreAutoEncoding').disabled = true;
+  try {
+    const codec = await media.relay.setEncodingPreference(mode);
+    preferences.set({videoEncodingMode: mode});
+    if (await preferences.flush()) {
+      notice(mode === 'vp8' ? '已切换为兼容编码（VP8）' : codec === 'vp8'
+        ? '已恢复自动编码。受当前设备或观众兼容性限制，本次共享使用 VP8。'
+        : '已恢复自动编码（优先硬件 H.264）');
+    }
+  } catch (error) {
+    notice('切换编码失败：' + error.message);
+  } finally {
+    encodingChanging = false;
+    renderEncodingMode();
+    renderStats();
+  }
+}
+$('#videoEncodingMode').addEventListener('change', event => void changeEncodingMode(event.currentTarget.value));
+$('#restoreAutoEncoding').addEventListener('click', () => void changeEncodingMode('auto'));
 $('#pause-background-preview').addEventListener('change', () => {
   media.pauseBackgroundPreview = $('#pause-background-preview').checked;
   preferences.set({pauseBackgroundPreview: media.pauseBackgroundPreview});
@@ -977,7 +1011,7 @@ $('#copy-media-diagnostics').addEventListener('click', async () => {
   // same browser timestamp and lose the interval bitrate and QP in the copy.
   if (statsInFlight || !latestMediaRows.length || performance.now() - lastMediaSampleAt >= 2000) await sampleStats();
   const report = [formatMediaDiagnostics({ track: media.screenVideoTrack, rows: latestMediaRows, target: ui.quality.value, shareCursor: media.shareCursor,
-    visibility: document.visibilityState,
+    visibility: document.visibilityState, videoEncodingMode: preferences.values.videoEncodingMode,
     audio: formatSystemAudioDiagnostics(media.systemAudioDiagnostics, navigator.userAgent) }), mediaHistory.format()].join('\n\n');
   try { await navigator.clipboard.writeText(report); notice('已复制媒体诊断'); }
   catch { notice('无法自动复制，请手动复制画质统计与系统声音兼容性诊断。'); }
@@ -1295,7 +1329,7 @@ function hasCurrentShareStats() {
 async function sampleStats() {
   syncStatsContext();
   const kind = statsKind();
-  if (!kind || !media.peers.size || (kind === 'share' && (qualityUpdate || !hasCurrentShareStats())) ||
+  if (!kind || !media.peers.size || (kind === 'share' && (encodingChanging || qualityUpdate || !hasCurrentShareStats())) ||
       (kind === 'watch' && document.visibilityState === 'hidden')) return;
   if (statsInFlight) {
     const previous = statsInFlight;
@@ -1329,7 +1363,7 @@ async function readStats(kind, isCurrent) {
     latestMediaRows = snapshots.filter(row => row.role === 'screenVideo' &&
       (own ? row.direction === 'outbound-rtp' : row.direction === 'inbound-rtp' && row.peerId === presenter));
     lastMediaSampleAt = performance.now();
-    mediaHistory.record({rows:latestMediaRows, visibility:document.visibilityState, target:ui.quality.value});
+    mediaHistory.record({rows:latestMediaRows, visibility:document.visibilityState, target:ui.quality.value, videoEncodingMode:preferences.values.videoEncodingMode});
   } catch {
     if (!isCurrent()) return;
     statsUnavailable = true;
@@ -1345,7 +1379,7 @@ function renderStats() {
   const text = !client.room ? '实际统计：等待媒体连接' : !media.peers.size ? '等待其他成员；可以先开启麦克风聊天'
     : !client.room.screenSharing ? '当前没有画面传输，可继续语音聊天' : statsUnavailable ? '实际统计暂不可用'
       : formatVideoLinks(rows, memberName) || '等待画面传输统计';
-  setText(ui.actualStats, text);
+  setText(ui.actualStats, text + ' · ' + formatEncodingPreference(preferences.values.videoEncodingMode));
   ui.captureStats.hidden = !media.screenVideoTrack;
   setText(ui.captureStats, formatCaptureStats(media.screenVideoTrack, rows));
   const hint = media.screenVideoTrack ? formatPerformanceHint(rows, Number.parseInt(ui.quality.value.slice(-2), 10)) : '';

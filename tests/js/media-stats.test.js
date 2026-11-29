@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatCaptureStats, formatVideoLinks, formatMediaDiagnostics, formatPerformanceHint } from '../../internal/web/assets/media-stats.js';
 
+test('diagnostics distinguish forced VP8 from an automatic VP8 fallback', () => {
+  const rows = [{role: 'screenVideo', direction: 'outbound-rtp', codec: 'VP8'}];
+  for (const [videoEncodingMode, label] of [['vp8', '兼容模式（仅 VP8）'], ['auto', '自动（优先硬件 H.264）']]) {
+    const report = formatMediaDiagnostics({rows, videoEncodingMode});
+    assert.ok(report.includes('本机编码偏好：' + label));
+    assert.ok(report.includes('编码格式 VP8'));
+  }
+});
+
 test('capture configuration and observed source rate are explicitly separated', () => {
   const text = formatCaptureStats({ getSettings: () => ({width:1920,height:1080,frameRate:60}) }, [{direction:'outbound-rtp',sourceFps:30}]);
   assert.match(text,/60.0 FPS（设置值，非实测）/);

@@ -1,4 +1,4 @@
-import { formatVideoMeasurements } from './media-stats.js';
+import { formatEncodingPreference, formatVideoMeasurements } from './media-stats.js';
 
 const localClock = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -13,7 +13,7 @@ export class MediaDiagnosticsHistory {
 
   resetInterval() { this.previousVisibility = null; }
 
-  record({ rows = [], visibility = '', target = '', time = Date.now() }) {
+  record({ rows = [], visibility = '', target = '', videoEncodingMode, time = Date.now() }) {
     const previous = this.previousVisibility;
     const current = visibility === 'visible' ? '前台' : visibility === 'hidden' ? '后台' : '状态未知';
     const video = rows.filter(row => row.role === 'screenVideo')
@@ -22,6 +22,7 @@ export class MediaDiagnosticsHistory {
     this.previousVisibility = current;
     this.samples.push({
       time: typeof time === 'string' ? time : localClock.format(time), video,
+      encodingPreference: formatEncodingPreference(videoEncodingMode),
       visibility: previous !== null && previous !== current ? `${previous}→${current}（跨切换区间）` : `页面${current}`,
       target: ['720p30', '720p60', '1080p60'].includes(target) ? target : '未报告',
     });
@@ -31,6 +32,6 @@ export class MediaDiagnosticsHistory {
   format() {
     if (!this.samples.length) return '尚无视频传输历史。';
     return ['最近的视频统计历史（本机时间，仅在内存保留）：', ...this.samples.map(sample =>
-      `${sample.time} · ${sample.visibility} · 目标 ${sample.target} · ${sample.video.join('；')}`)].join('\n');
+      `${sample.time} · ${sample.visibility} · 目标 ${sample.target} · ${sample.encodingPreference} · ${sample.video.join('；')}`)].join('\n');
   }
 }

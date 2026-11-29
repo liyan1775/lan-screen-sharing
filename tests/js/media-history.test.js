@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MediaDiagnosticsHistory } from '../../internal/web/assets/media-history.js';
 
+test('each historical sample keeps the local encoding preference at the time of capture', () => {
+  const history = new MediaDiagnosticsHistory();
+  const rows = [{role: 'screenVideo', direction: 'outbound-rtp', codec: 'VP8'}];
+  history.record({rows, videoEncodingMode: 'vp8', time: '10:01:00'});
+  history.record({rows, videoEncodingMode: 'auto', time: '10:01:02'});
+  assert.match(history.format(), /10:01:00.*编码偏好：兼容模式（仅 VP8）.*编码格式 VP8/);
+  assert.match(history.format(), /10:01:02.*编码偏好：自动（优先硬件 H\.264）.*编码格式 VP8/);
+});
+
 test('background fullscreen rates survive a return to foreground 59 FPS without exposing peer identities', () => {
   const history = new MediaDiagnosticsHistory();
   const row = {role:'screenVideo',direction:'outbound-rtp',fps:25,sourceFps:25,intervalFps:25,sourceIntervalFps:25,sampleIntervalSeconds:2,peerId:'private-peer',roomCode:'secret-code'};
