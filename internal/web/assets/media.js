@@ -1,4 +1,4 @@
-import { inspectDisplaySurface, isolationStatus } from './state.js';
+import { defaultAudioVolume, inspectDisplaySurface, isolationStatus } from './state.js';
 import { prepareSystemAudioIsolation, describeSilentCapture } from './system-audio-isolation.js';
 import { RoomText } from './room-text.js';
 import { ScreenRelay } from './screen-relay.js';
@@ -901,7 +901,7 @@ export class MeshMedia extends EventTarget {
       audio.playsInline = true;
       audio.userMuted = control?.muted === true;
       audio.muted = audio.userMuted || (role === 'systemAudio' && !this.canHearSharedAudio(peerId));
-      if (control) audio.volume = control.volume;
+      audio.volume = control?.volume ?? defaultAudioVolume(role);
       audio.dataset.sourcePeerId = peerId;
       audio.dataset.trackRole = role;
       audio.addEventListener?.('playing', () => this.setAudioBlocked(audio, false));

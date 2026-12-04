@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="https://liyan1775.github.io/lan-screen-sharing/">在线宣传页</a> ·
-  <a href="https://github.com/liyan1775/lan-screen-sharing/releases/download/v1.4.0/lan-screen-sharing-1.4.0-windows-x64.zip"><strong>下载 v1.4.0 Windows 版</strong></a> ·
-  <a href="docs/releases/v1.4.0.md">版本说明</a> ·
+  <a href="https://github.com/liyan1775/lan-screen-sharing/releases/download/v1.4.1/lan-screen-sharing-1.4.1-windows-x64.zip"><strong>下载 v1.4.1 Windows 版</strong></a> ·
+  <a href="docs/releases/v1.4.1.md">版本说明</a> ·
   <a href="LICENSE">Apache-2.0 开源</a>
 </p>
 
@@ -37,14 +37,15 @@
 npm ci
 go test ./... -count=1
 npm test
-$releaseExe = 'dist/release-1.4.0/局域网屏幕共享-1.4.0.exe'
+$releaseExe = 'dist/release-1.4.1/局域网屏幕共享-1.4.1.exe'
 .\scripts\build.ps1 -OutputPath $releaseExe
 .\scripts\package-release.ps1 -ExePath $releaseExe
 ```
 
 | 文档 | 内容 |
 | --- | --- |
-| [v1.4.0 版本说明](docs/releases/v1.4.0.md) | 当前正式版改进与验证范围 |
+| [v1.4.1 版本说明](docs/releases/v1.4.1.md) | 当前正式版改进与验证范围 |
+| [v1.4.0 版本说明](docs/releases/v1.4.0.md) | 历史版本归档说明 |
 | [v1.3.0 版本说明](docs/releases/v1.3.0.md) | 历史版本归档说明 |
 | [v1.2.0 版本说明](docs/releases/v1.2.0.md) | 历史版本归档说明 |
 | [v1.1.1 版本说明](docs/releases/v1.1.1.md) | 历史版本归档说明 |

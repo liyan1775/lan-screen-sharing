@@ -1,3 +1,5 @@
+import { defaultAudioControl } from './state.js';
+
 export function resetShareControls({ start, stop, verify, checklist, manualCheck }) {
   start.disabled = false;
   start.textContent = '选择内容并开始共享';
@@ -101,7 +103,7 @@ export function createRoomUIState(storage) {
     setAudio(peerId, role, patch) {
       if (!active) return;
       const key = audioKey(peerId, role);
-      active.volumes[key] = {volume:1, muted:false, ...active.volumes[key], ...patch};
+      active.volumes[key] = {...defaultAudioControl(role), ...active.volumes[key], ...patch};
       if (active.serviceId && active.roomId) write(active);
     },
     set(patch) {

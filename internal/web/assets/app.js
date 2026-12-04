@@ -1,5 +1,5 @@
 import { MeshMedia } from './media.js';
-import { isolationStatus, roomSummary } from './state.js';
+import { defaultAudioControl, defaultAudioVolume, isolationStatus, roomSummary } from './state.js';
 import { RoomClient, ERROR_TEXT } from './client.js';
 import { bindToast, createRoomUIState, resetShareControls } from './ui-state.js';
 import { bindLocalConnectionLifecycle, guardRoomUnload } from './connection-lifecycle.js';
@@ -262,7 +262,7 @@ function beginRoomUI(restore = false) {
     clearAudioControls();
     for (const audio of media.audioElements.values()) {
       const {sourcePeerId:peerId, trackRole:role} = audio.dataset;
-      media.setAudioControl(peerId, role, roomUI.audio(peerId, role) ?? {volume:1, muted:false});
+      media.setAudioControl(peerId, role, roomUI.audio(peerId, role) ?? defaultAudioControl(role));
       addAudioControl(peerId, role);
     }
   }
@@ -639,7 +639,7 @@ function addAudioControl(peerId, role) {
   volume.min = '0';
   volume.max = '1';
   volume.step = '0.05';
-  volume.value = String(saved?.volume ?? 1);
+  volume.value = String(saved?.volume ?? defaultAudioVolume(role));
   volume.setAttribute('aria-label', title.textContent + '音量');
   volume.addEventListener('input', () => {
     const value = Number(volume.value);

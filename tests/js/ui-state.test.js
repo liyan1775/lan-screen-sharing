@@ -91,12 +91,16 @@ test('room UI storage is scoped to service and room, distinguishes audio roles, 
   first.setAudio('peer', 'microphone', {volume:.4});
   first.setAudio('peer', 'microphone', {muted:true});
   first.setAudio('peer', 'systemAudio', {volume:.7});
+  first.setAudio('other', 'systemAudio', {muted:true});
+  first.setAudio('other', 'microphone', {muted:true});
   const [key, original] = [...values][0];
   const reload = createRoomUIState(storage);
   const restored = reload.begin('service-a', 'room-a', true);
   assert.deepEqual([restored.micActive, restored.voiceOnly, restored.audioFilter, restored.textOpen], [true, true, 'systemAudio', true]);
   assert.deepEqual(reload.audio('peer', 'microphone'), {volume:.4, muted:true});
   assert.deepEqual(reload.audio('peer', 'systemAudio'), {volume:.7, muted:false});
+  assert.deepEqual(reload.audio('other', 'systemAudio'), {volume:.3, muted:true});
+  assert.deepEqual(reload.audio('other', 'microphone'), {volume:1, muted:true});
   for (const [serviceId, roomId, restore] of [
     ['service-b', 'room-a', true], ['service-a', 'room-b', true], ['service-a', 'room-a', false],
   ]) {

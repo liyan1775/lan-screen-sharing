@@ -46,3 +46,19 @@ test('only NotAllowedError calls for activation and successful playback clears i
   assert.equal(await media.resumeAudio(), true);
   assert.deepEqual(states, ['autoplay_blocked', 'autoplay_resumed']);
 });
+
+test('system audio defaults to 30% while microphone defaults to 100%, and saved values take precedence', t => {
+  const previousDocument = globalThis.document, previousStream = globalThis.MediaStream;
+  globalThis.MediaStream = class { constructor(tracks) { this.tracks = tracks; } getAudioTracks() { return this.tracks; } };
+  globalThis.document = { body: { append() {} }, createElement: () => ({ dataset: {}, volume: 1, play: () => Promise.resolve(), remove() {} }) };
+  t.after(() => { globalThis.document = previousDocument; globalThis.MediaStream = previousStream; });
+  const saved = new Map([['custom:systemAudio', { volume: 0, muted: false }]]);
+  const media = new MeshMedia({}, { audioControlFor: (peerId, role) => saved.get(`${peerId}:${role}`) });
+  const track = () => ({ addEventListener() {} });
+  media.attachAudio('friend', 'systemAudio', track());
+  media.attachAudio('friend', 'microphone', track());
+  media.attachAudio('custom', 'systemAudio', track());
+  assert.equal(media.audioElements.get('friend:systemAudio').volume, 0.3);
+  assert.equal(media.audioElements.get('friend:microphone').volume, 1);
+  assert.equal(media.audioElements.get('custom:systemAudio').volume, 0);
+});

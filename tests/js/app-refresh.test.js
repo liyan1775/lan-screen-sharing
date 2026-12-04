@@ -353,3 +353,26 @@ test('accepting a pending silent share clears the actionable banner, and the bro
   assert.equal(f.$('#error-message').hidden, true);
   assert.match(f.$('#connection-status').textContent, /正在连接语音/);
 });
+
+test('shared system audio defaults to 30% on first arrival while member voice stays at 100%', async t => {
+  const friend = {peerId:'friend', role:'viewer', nickname:'小夏', seatIndex:2};
+  const f = await refreshFixture(t);
+  await f.restore({members:[host, friend], screenSharing:true, presenterPeerId:friend.peerId, hasSystemAudio:true});
+  const { $, saved, playback } = f;
+  const remoteTrack = () => Object.assign(new EventTarget(), {kind:'audio'});
+  f.media.attachAudio(friend.peerId, 'microphone', remoteTrack());
+  assert.deepEqual(playback.at(-1), [1, false], 'member voice starts at 100%');
+  f.media.attachAudio(friend.peerId, 'systemAudio', remoteTrack());
+  assert.deepEqual(playback.at(-1), [.3, false], 'shared system audio starts at 30% before playback');
+  const voiceRow = $('.audio-source[data-role=microphone]');
+  const systemRow = $('.audio-source[data-role=systemAudio]');
+  assert.equal(voiceRow.querySelector('input').value, '1');
+  assert.equal(voiceRow.querySelector('output').textContent, '100%');
+  assert.equal(systemRow.querySelector('input').value, '0.3');
+  assert.equal(systemRow.querySelector('output').textContent, '30%');
+  systemRow.querySelector('button').click();
+  assert.deepEqual(JSON.parse(saved.get(uiKey)).volumes[JSON.stringify([friend.peerId, 'systemAudio'])], {volume:.3, muted:true});
+  systemRow.querySelector('button').click();
+  assert.equal(systemRow.querySelector('output').textContent, '30%');
+  assert.equal(f.media.audioElements.get(`${friend.peerId}:systemAudio`).volume, .3);
+});

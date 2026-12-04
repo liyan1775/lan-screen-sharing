@@ -1,3 +1,13 @@
+export const DEFAULT_SYSTEM_AUDIO_VOLUME = 0.3;
+
+export function defaultAudioVolume(role) {
+  return role === 'systemAudio' ? DEFAULT_SYSTEM_AUDIO_VOLUME : 1;
+}
+
+export function defaultAudioControl(role) {
+  return { volume: defaultAudioVolume(role), muted: false };
+}
+
 export function canStopScreen(state) {
   return { ...state, screenSharing: false };
 }

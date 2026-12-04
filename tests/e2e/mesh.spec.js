@@ -599,25 +599,37 @@ test('viewerAndHostRefreshRestoreRoomAndMicrophoneWithoutRecapturingScreen', asy
   await viewer.waitForFunction(()=>document.querySelector('#remote-screen').videoWidth>0);
   const hostVolume=viewer.getByRole('slider',{name:'房主 · 语音音量',exact:true});
   const hostMute=viewer.getByRole('button',{name:/^(取消静音|静音)房主 · 语音$/});
-  const assertAudio=async (volume,muted)=>{
-    assert.equal(await hostVolume.inputValue(),String(volume));
-    assert.equal(await hostMute.getAttribute('aria-pressed'),String(muted));
-    await viewer.waitForFunction(({volume,muted})=>{
+  const systemVolume=viewer.getByRole('slider',{name:'房主 · 共享声音音量',exact:true});
+  const assertAudio=async (role,slider,muteButton,volume,muted)=>{
+    assert.equal(await slider.inputValue(),String(volume));
+    if (muteButton) assert.equal(await muteButton.getAttribute('aria-pressed'),String(muted));
+    await viewer.waitForFunction(({role,volume,muted})=>{
       const hostId=document.querySelector('#members [data-role="host"]')?.dataset.peerId;
-      const audio=[...document.querySelectorAll('audio[data-track-role="microphone"]')]
+      const audio=[...document.querySelectorAll(`audio[data-track-role="${role}"]`)]
         .find(element=>element.dataset.sourcePeerId===hostId);
       return audio?.volume===volume && audio.muted===muted;
-    },{volume,muted});
+    },{role,volume,muted});
   };
   const openSound=async()=>{
     await viewer.locator('#watch-sound').click();
     await hostVolume.waitFor();
+    await systemVolume.waitFor();
   };
   const closeSound=()=>viewer.locator('#sound-dialog [data-close-dialog]').click();
   await openSound();
+  await assertAudio('microphone',hostVolume,hostMute,1,false);
+  await assertAudio('systemAudio',systemVolume,null,0.3,false);
+  assert.equal(await viewer.locator('#sound-dialog .audio-source[data-role="systemAudio"] output').textContent(),'30%');
+  const systemMute=viewer.getByRole('button',{name:/^(取消静音|静音)房主 · 共享声音$/});
+  await systemMute.click();
+  await assertAudio('systemAudio',systemVolume,systemMute,0.3,true);
+  await systemMute.click();
+  await assertAudio('systemAudio',systemVolume,systemMute,0.3,false);
   await hostVolume.fill('0.4');
   await hostMute.click();
-  await assertAudio(0.4,true);
+  await systemVolume.fill('0.65');
+  await assertAudio('microphone',hostVolume,hostMute,0.4,true);
+  await assertAudio('systemAudio',systemVolume,null,0.65,false);
   await closeSound();
   await viewer.locator('#voice-only').click();
   await viewer.locator('#room-text').click();
@@ -630,13 +642,22 @@ test('viewerAndHostRefreshRestoreRoomAndMicrophoneWithoutRecapturingScreen', asy
   await viewer.locator('#voice-only').click();
   await viewer.locator('body[data-stage="watch"]').waitFor();
   await openSound();
-  await assertAudio(0.4,true);
+  await assertAudio('microphone',hostVolume,hostMute,0.4,true);
+  await assertAudio('systemAudio',systemVolume,null,0.65,false);
   await closeSound();
   const restored=await viewer.evaluate(()=>window.__lanScreenTest.incoming.findLast(message=>message.type==='room.joined'));
   assert.equal(restored.roomId,originalViewer.roomId);assert.equal(restored.peerId,originalViewer.peerId);
   assert.equal(await viewer.locator('#toggle-mic').getAttribute('aria-pressed'),'true');
   assert.equal(await viewer.evaluate(()=>window.__lanScreenTest.captures.filter(item=>item.type==='microphone-request').length),1);
   assert.equal(await viewer.evaluate(()=>window.__lanScreenTest.captures.filter(item=>item.type==='display-request').length),0);
+  await openSound();
+  await systemVolume.fill('0');
+  await closeSound();
+  await reloadWithUnloadCheck(viewer,true);
+  await viewer.locator('body[data-stage="watch"]').waitFor();
+  await openSound();
+  await assertAudio('systemAudio',systemVolume,systemMute,0,false);
+  await closeSound();
   await viewer.waitForFunction(()=>document.querySelector('#remote-screen').videoWidth>0);
   await host.locator('#stop-share').click();await shareSyntheticScreen(other);
   await host.waitForFunction(()=>document.querySelector('#remote-screen').videoWidth>0);
@@ -693,7 +714,8 @@ test('viewerAndHostRefreshRestoreRoomAndMicrophoneWithoutRecapturingScreen', asy
   await viewer.locator('body[data-stage="watch"]').waitFor();
   assert.equal(await viewer.locator('#voice-only').getAttribute('aria-pressed'),'false');
   await openSound();
-  await assertAudio(1,false);
+  await assertAudio('microphone',hostVolume,hostMute,1,false);
+  await assertAudio('systemAudio',systemVolume,null,0.3,false);
   await closeSound();
 }));
 
