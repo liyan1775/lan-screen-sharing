@@ -1,6 +1,6 @@
 ﻿param(
   [Parameter(Mandatory=$true)][string]$ExePath,
-  [string]$Version = '1.4.1',
+  [string]$Version = '1.5.0',
   [string]$OutputRoot = ''
 )
 
@@ -37,6 +37,8 @@ $folder = (Resolve-Path -LiteralPath $OutputRoot).Path
 $exeName = "局域网屏幕共享-$Version.exe"
 $zipName = "lan-screen-sharing-$Version-windows-x64.zip"
 $releaseExe = Join-Path $folder $exeName
+$licenseName = [IO.Path]::ChangeExtension($exeName, '.licenses.txt')
+$releaseLicense = Join-Path $folder $licenseName
 $zip = Join-Path $folder $zipName
 $checksums = Join-Path $folder 'SHA256SUMS.txt'
 foreach ($path in @($zip, $checksums)) {
@@ -58,6 +60,14 @@ try {
     }
   } else {
     [IO.File]::Copy($exe, $stagedExe)
+  }
+  $stagedLicense = Join-Path $staging $licenseName
+  if (Test-Path -LiteralPath $releaseLicense) {
+    if ((Get-FileHash -LiteralPath $releaseLicense).Hash -ne (Get-FileHash -LiteralPath $thirdParty).Hash) {
+      throw "Different third-party notices already exist at $releaseLicense."
+    }
+  } else {
+    [IO.File]::Copy($thirdParty, $stagedLicense)
   }
 
   $guidePath = Join-Path $staging '先看这里.html'
@@ -84,10 +94,11 @@ try {
   $stagedChecksums = Join-Path $staging 'SHA256SUMS.txt'
   [IO.File]::WriteAllText($stagedChecksums, "$exeHash  $exeName`n$zipHash  $zipName`n", $utf8)
   if (Test-Path -LiteralPath $stagedExe) { [IO.File]::Move($stagedExe, $releaseExe) }
+  if (Test-Path -LiteralPath $stagedLicense) { [IO.File]::Move($stagedLicense, $releaseLicense) }
   [IO.File]::Move($stagedZip, $zip)
   [IO.File]::Move($stagedChecksums, $checksums)
 } finally {
-  foreach ($name in @($exeName, $zipName, 'SHA256SUMS.txt', '先看这里.html', '版本与校验.txt')) {
+  foreach ($name in @($exeName, $licenseName, $zipName, 'SHA256SUMS.txt', '先看这里.html', '版本与校验.txt')) {
     $path = Join-Path $staging $name
     if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
   }

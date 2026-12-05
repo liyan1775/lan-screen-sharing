@@ -17,7 +17,7 @@ test('background fullscreen rates survive a return to foreground 59 FPS without 
   history.record({rows:[row],visibility:'hidden',target:'1080p60',time:1000});
   history.record({rows:[{...row,fps:59,sourceFps:59,intervalFps:26,sourceIntervalFps:26,sampleIntervalSeconds:60}],visibility:'visible',target:'1080p60',time:61000});
   const text = history.format();
-  assert.match(text,/页面后台.*25.0/); assert.match(text,/后台→前台（跨切换区间）.*59.0.*60.0 秒.*26.0/); assert.doesNotMatch(text,/private-peer|secret-code/);
+  assert.match(text,/页面隐藏.*25.0/); assert.match(text,/隐藏→可见（跨切换区间）.*59.0.*60.0 秒.*26.0/); assert.doesNotMatch(text,/private-peer|secret-code/);
 });
 
 test('history is bounded and missing native measurements never become configured 60 FPS', () => {
@@ -40,11 +40,18 @@ test('up to 120 immutable samples preserve each background stream and its interv
   history.record({rows:[row],time:121,visibility:'visible'});
   const lines = history.format().split('\n');
   assert.equal(lines.length,121);
-  for(const text of ['页面后台','实际发送 12.0 Mbps','编码目标 20.0 Mbps','可用带宽估计 30.0 Mbps',
-    'H264 High L4.2（profile-level-id=64002a）','实际采集 52.0 FPS','发送 48.0 FPS、采集 49.0 FPS',
+  for(const text of ['页面隐藏','实际发送 12.0 Mbps','编码目标 20.0 Mbps','可用带宽估计 30.0 Mbps',
+    'H264 High L4.2（协商参数 profile-level-id=64002a）','实际采集 52.0 FPS','发送 48.0 FPS、采集 49.0 FPS',
     'QP 27.5','本区间编码 4.25 ms/帧','限制 带宽','带宽 1.50 s','RTT 9.0 ms',
     'NACK 4、PLI 2、FIR 1、丢包 3、重传包 8、编码关键帧 2','实际接收 11.0 Mbps']) assert.ok(lines[1].includes(text),text);
-  assert.match(lines.at(-1), /后台→前台（跨切换区间）.*编码目标 1.0 Mbps/);
+  assert.match(lines.at(-1), /隐藏→可见（跨切换区间）.*编码目标 1.0 Mbps/);
+});
+
+test('standby transitions remain visible after the host returns to diagnostics', () => {
+  const history = new MediaDiagnosticsHistory();
+  history.record({standby:true, visibility:'hidden', target:'1080p60', time:'12:00:00'});
+  history.record({rows:[{role:'screenVideo', direction:'outbound-rtp', fps:60}], visibility:'visible', target:'1080p60', time:'12:00:10'});
+  assert.match(history.format(), /12:00:00.*无人观看低干扰待机（1 FPS）\n12:00:10.*发送 60.0 FPS/);
 });
 
 test('history distinguishes both boundaries and stable intervals, and starts a new baseline after a reset', () => {
@@ -52,16 +59,16 @@ test('history distinguishes both boundaries and stable intervals, and starts a n
   const row = {role:'screenVideo', direction:'outbound-rtp'};
   const localTime = new Date(2026, 10, 26, 0, 4, 5).getTime();
   history.record({rows:[row], visibility:'visible', time:localTime});
-  assert.match(history.format(), /^00:04:05 · 页面前台.*首个样本（待下次采样计算区间均值）/m);
+  assert.match(history.format(), /^00:04:05 · 页面可见.*首个样本（待下次采样计算区间均值）/m);
   assert.doesNotMatch(history.format(), /未报告区间平均/);
   const measured = {...row, sampleIntervalSeconds:3.9, intervalFps:0};
-  for (const [visibility, label] of [['visible','页面前台'], ['hidden','前台→后台（跨切换区间）'],
-    ['hidden','页面后台'], ['visible','后台→前台（跨切换区间）'], ['visible','页面前台']]) {
+  for (const [visibility, label] of [['visible','页面可见'], ['hidden','可见→隐藏（跨切换区间）'],
+    ['hidden','页面隐藏'], ['visible','隐藏→可见（跨切换区间）'], ['visible','页面可见']]) {
     history.record({rows:[measured], visibility, time:'游戏时钟 00:04:09.021'});
     assert.ok(history.format().includes('游戏时钟 00:04:09.021 · ' + label + ' ·'));
     assert.match(history.format(), /3.9 秒区间平均：发送 0.0 FPS/);
   }
   history.resetInterval();
   history.record({rows:[row], visibility:'hidden'});
-  assert.match(history.format(), /^\d{2}:\d{2}:\d{2} · 页面后台.*首个样本/m);
+  assert.match(history.format(), /^\d{2}:\d{2}:\d{2} · 页面隐藏.*首个样本/m);
 });

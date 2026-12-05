@@ -17,7 +17,7 @@ function auditLocalRequests(context, externalRequests) {
   context.on('websocket', (socket) => checkURL(socket.url()));
 }
 
-async function createScenario({ denyViewerMic = false, captureWidth = 1280, captureHeight = 720, captureFps = 30, separateSender = false, lateViewerCodec = '' } = {}) {
+async function createScenario({ denyViewerMic = false, captureWidth = 1280, captureHeight = 720, captureFps = 30, separateSender = false, lateViewerCodec = '', startAlone = false, captureTab = false } = {}) {
   if (!process.env.LANSW_EXE) throw new Error('Set LANSW_EXE to the built test executable before running BrowserE2E.');
   if (!browserPath) throw new Error('Set LANSW_BROWSER_PATH to an installed Chromium or Edge executable before running BrowserE2E.');
   const lanIP = selectedLANIPv4();
@@ -35,6 +35,7 @@ async function createScenario({ denyViewerMic = false, captureWidth = 1280, capt
       services.push(service);
     }
     const args = ['--mute-audio'];
+    if (captureTab) args.push('--auto-select-tab-capture-source-by-title=LAN capture dimensions test');
     if (process.env.LANSW_TEST_DISABLE_MDNS === '1') args.push('--disable-features=WebRtcHideLocalIpsWithMdns');
     browser = await chromium.launch({ headless: true, executablePath: browserPath, args });
     if (separateSender) senderBrowser = await chromium.launch({ headless: true, executablePath: browserPath, args });
@@ -67,7 +68,14 @@ async function createScenario({ denyViewerMic = false, captureWidth = 1280, capt
     const host = await hostContext.newPage();
     const viewer1 = await viewer1Context.newPage();
     const viewer2 = await viewer2Context.newPage();
+    let sourceTab;
+    if (captureTab) {
+      sourceTab = await hostContext.newPage();
+      await sourceTab.setViewportSize({width:1280, height:720});
+      await sourceTab.setContent('<title>LAN capture dimensions test</title><style>@keyframes motion {to{transform:translateX(60vw)}}i{display:block;width:12vw;height:80vh;background:teal;animation:motion 1s infinite alternate linear}</style><i></i>');
+    }
     await host.goto(services[0].baseURL);
+    if (captureTab) await host.evaluate(() => { delete navigator.mediaDevices.getDisplayMedia; });
     await host.locator('#quick-create-room').click();
     await host.locator('#create-room').click();
     await host.locator('#invite-room').click();
@@ -91,14 +99,15 @@ async function createScenario({ denyViewerMic = false, captureWidth = 1280, capt
       await page.locator('#join-room').click();
       await page.locator('#toggle-mic').waitFor({ state: 'visible' });
     }
-    await join(viewer1, services[1]);
+    const joinFirstViewer = () => join(viewer1, services[1]);
+    if (!startAlone) await joinFirstViewer();
     const joinSecondViewer = () => join(viewer2, services[2]);
-    if (!lateViewerCodec) {
+    if (!lateViewerCodec && !startAlone) {
       await joinSecondViewer();
       await Promise.all([host, viewer1, viewer2].map((page) => page.waitForFunction(() => document.querySelectorAll('#members .member-seat:not([data-empty="true"])').length === 3)));
     }
     return {
-      browser, contexts, services, host, viewers: [viewer1, viewer2], joinSecondViewer, invite, externalRequests, auditContext: (value) => auditLocalRequests(value, externalRequests),
+      browser, senderBrowser, contexts, services, host, sourceTab, viewers: [viewer1, viewer2], joinFirstViewer, joinSecondViewer, invite, externalRequests, auditContext: (value) => auditLocalRequests(value, externalRequests),
       async close() {
         await Promise.allSettled(contexts.map((value) => value.close()));
         await browser.close().catch(() => {});
@@ -121,7 +130,7 @@ async function withScenario(t, options, action) {
   let result;
   try { result = await action(scenario); }
   catch (error) {
-    for (const [index,page] of [scenario.host,...scenario.viewers].entries()) t.diagnostic(JSON.stringify({ page:index,...await page.evaluate(() => ({
+    for (const [index,page] of [scenario.host,...scenario.viewers].entries()) if (page.url() !== 'about:blank') t.diagnostic(JSON.stringify({ page:index,...await page.evaluate(() => ({
       error:document.querySelector('#error-message').textContent,
       stage:document.querySelector('#app').dataset.stage,
       pcs:window.__lanScreenTest.pcs.map(pc => ({state:pc.connectionState,signaling:pc.signalingState,send:pc.getSenders().map(sender=>sender.track?.kind??null)})),
@@ -740,6 +749,8 @@ test('isolationSettingsDoNotMarkRealValidation', async (t) => withScenario(t, {}
   await shareSyntheticScreen(host);
   await openDiagnostics(host);
   await host.locator('#manual-check-status').waitFor({ state: 'visible' });
+  // The checklist can open while the negotiated sender is still starting.
+  await host.locator('#isolation-status').filter({hasText:'浏览器报告约束已应用'}).waitFor();
   const status = await host.locator('#isolation-status').textContent();
   assert.match(status, /浏览器报告约束已应用/);
   assert.doesNotMatch(status, /实机确认|人工确认通过/);
@@ -761,7 +772,123 @@ test('qualityStatsAreActualNotCSS', async (t) => withScenario(t, {}, async ({ ho
   assert.notEqual(declaration, 'none', 'actual stats are read from visible product UI as well as native PC reports');
 }));
 
-test('gameFocusPausesOnlyTheLocalPreviewAndPreservesSelectedQualityAndRTP', async (t) => withScenario(t, { captureWidth: 1920, captureHeight: 1080, captureFps: 60, separateSender: true }, async ({ host, viewers }) => {
+test('a growing capture surface stays inside the selected resolution on the viewer', async t => withScenario(t, {
+  startAlone: true, captureWidth: 1280, captureHeight: 720,
+}, async ({host, viewers: [viewer], joinFirstViewer}) => {
+  await host.locator('#open-settings').click();
+  await host.locator('#quality-target').selectOption('720p60');
+  await host.locator('#settings-dialog [data-close-dialog]').click();
+  await joinFirstViewer();
+  await host.locator('#start-share').click();
+  await viewer.waitForFunction(() => document.querySelector('#remote-screen').videoWidth === 1280);
+  await viewer.evaluate(() => {
+    const video = document.querySelector('#remote-screen');
+    window.__receivedSizes = [];
+    function sample(_, {width, height}) {
+      window.__receivedSizes.push([width, height]);
+      video.requestVideoFrameCallback(sample);
+    }
+    video.requestVideoFrameCallback(sample);
+  });
+  await host.evaluate(() => {
+    const capture = window.__lanScreenTest.captures.find(item => item.type === 'display').tracks[0];
+    capture.canvas.width = 2560;
+    capture.canvas.height = 1600;
+  });
+  await viewer.waitForFunction(() => window.__receivedSizes.length >= 60);
+  const sizes = await viewer.evaluate(() => window.__receivedSizes);
+  t.diagnostic('Decoded frame sizes while capture surface grows: ' + [...new Set(sizes.map(size => size.join('×')))].join(', '));
+  assert.ok(sizes.every(([w,h]) => w > 0 && w <= 1280 && h > 0 && h <= 720));
+  assert.ok(sizes.some(([w,h]) => Math.abs(w/h - 1.6) < 0.02), 'receiver displayed the new 16:10 surface');
+}));
+
+test('browser tab capture fits 4K, ultrawide and portrait surfaces into both quality presets', async t => withScenario(t, {
+  captureTab:true, startAlone:true,
+}, async ({host, sourceTab, viewers:[viewer], joinFirstViewer}) => {
+  await joinFirstViewer();
+  await host.locator('#start-share').click();
+  const player = viewer.locator('#remote-screen');
+  await viewer.waitForFunction(() => document.querySelector('#remote-screen').videoWidth > 0);
+  for (const [quality, maxW, maxH] of [['1080p60',1920,1080], ['720p60',1280,720]]) {
+    await host.locator('#open-settings').click();
+    await host.locator('#quality-target').selectOption(quality);
+    await host.locator('#settings-dialog [data-close-dialog]').click();
+    await viewer.waitForFunction(h => document.querySelector('#remote-screen').videoHeight <= h, maxH);
+    await player.evaluate(video => {
+      if (window.__sizeFrame) video.cancelVideoFrameCallback(window.__sizeFrame);
+      window.__sizes = [];
+      function record(_, {width, height}) {
+        window.__sizes.push([width, height]);
+        window.__sizeFrame = video.requestVideoFrameCallback(record);
+      }
+      window.__sizeFrame = video.requestVideoFrameCallback(record);
+    });
+    for (const [width,height] of [[3840,2160],[3440,1440],[1080,1920],[2560,1600]]) {
+      await sourceTab.setViewportSize({width,height});
+      await viewer.waitForFunction(ratio => {
+        const frames = window.__sizes.slice(-4);
+        return frames.length === 4 && frames.every(([w,h]) => Math.abs(w/h - ratio) < 0.02);
+      }, width / height, {timeout:12000});
+      const observed = await player.evaluate(video => [video.videoWidth,video.videoHeight]);
+      t.diagnostic(`${quality} source ${width}×${height}, received ${observed.join('×')}`);
+    }
+    const sizes = await viewer.evaluate(() => window.__sizes);
+    assert.ok(sizes.every(([w,h]) => w <= maxW && h <= maxH), 'decoded frames outside the preset: ' +
+      [...new Set(sizes.filter(([w,h]) => w > maxW || h > maxH).map(size => size.join('×')))].join(', '));
+  }
+}));
+
+test('solo standby restores the selected quality on the same track for preview and a late viewer', async t => withScenario(t, {
+  startAlone: true, captureWidth: 2560, captureHeight: 1600, captureFps: 60,
+}, async ({host, viewers: [viewer], joinFirstViewer}) => {
+  await host.locator('#start-share').click();
+  await host.waitForFunction(() => window.__lanScreenTest.captures.some(item => item.type === 'display'));
+  async function focusHost(focused) {
+    await host.evaluate(value => {
+      Object.defineProperty(document, 'hasFocus', {configurable: true, value: () => value});
+      window.dispatchEvent(new Event(value ? 'focus' : 'blur'));
+    }, focused);
+  }
+  const waitForCap = fps => host.waitForFunction(value => {
+    const track = window.__lanScreenTest.captures.find(item => item.type === 'display').tracks[0];
+    return track.readyState === 'live' && track.getConstraints().frameRate?.max === value;
+  }, fps);
+  await focusHost(false);
+  await waitForCap(1);
+  if (await host.evaluate(() => document.pictureInPictureEnabled)) {
+    await host.locator('#pip-screen').click();
+    await host.waitForFunction(() => document.pictureInPictureElement === document.querySelector('#remote-screen'));
+    await waitForCap(60);
+    await host.locator('#pip-screen').click();
+    await waitForCap(1);
+  }
+  await focusHost(true);
+  await waitForCap(60);
+  await host.waitForFunction(() => document.querySelector('#remote-screen').videoWidth > 0);
+  await focusHost(false);
+  await waitForCap(1);
+  await openDiagnostics(host);
+  await host.locator('#pause-background-preview').uncheck();
+  await waitForCap(60);
+  await host.waitForFunction(() => document.querySelector('#remote-screen').videoWidth > 0);
+  await host.locator('#pause-background-preview').check();
+  await waitForCap(1);
+  await host.locator('#quality-target').selectOption('720p60');
+  await host.waitForFunction(() => /无人观看低干扰待机/.test(document.getElementById('performance-hint').textContent + document.getElementById('capture-stats').textContent));
+  assert.doesNotMatch(await host.locator('#performance-hint').textContent(), /帧率偏低|发送受限/);
+  await joinFirstViewer();
+  await waitForCap(60);
+  const active = await waitForActualPCStats(viewer, rows => rows.some(row => row.type === 'inbound-rtp'
+    && row.kind === 'video' && row.frames > 8 && row.fps > 1), 'late viewer decodes moving video');
+  const video = active.find(row => row.kind === 'video' && row.frames > 8);
+  assert.ok(video.width > 0 && video.width <= 1280 && video.height > 0 && video.height <= 720);
+  await viewer.locator('#leave-room').click();
+  await waitForCap(1);
+  const displays = await host.evaluate(() => window.__lanScreenTest.captures.filter(item => item.type === 'display').length);
+  assert.equal(displays, 1);
+}));
+
+test('gameFocusPausesOnlyTheLocalPreviewAndPreservesSelectedQualityAndRTP', async (t) => withScenario(t, { captureWidth: 1920, captureHeight: 1080, captureFps: 60, separateSender: true }, async ({ host, viewers, senderBrowser }) => {
   for (const page of [host, ...viewers]) await enableMic(page);
   await host.locator('#start-share').click();
   await host.evaluate(() => {
@@ -812,10 +939,24 @@ test('gameFocusPausesOnlyTheLocalPreviewAndPreservesSelectedQualityAndRTP', asyn
     await waitForActualPCStats(viewers[i], rows => rows.filter(row => row.type === 'inbound-rtp' && row.kind === 'video').reduce((sum, row) => sum + row.frames, 0) > priorVideo
       && rows.filter(row => row.type === 'inbound-rtp' && row.kind === 'audio').reduce((sum, row) => sum + row.bytes, 0) > priorAudio, 'receivers retain video and audio with local preview detached');
   }
+  const cpuSession = await senderBrowser.newBrowserCDPSession();
+  const senderCPU = async () => {
+    const {processInfo} = await cpuSession.send('SystemInfo.getProcessInfo');
+    return new Map(processInfo.map(proc => [proc.id, proc.cpuTime]));
+  };
+  const cpuBefore = await senderCPU();
+  const cpuStart = performance.now();
   const sampleBefore=await Promise.all([host,...viewers].map(collectActualPCStats));
   // Include one full ten-second history interval with the settings panel closed.
   await new Promise(resolve=>setTimeout(resolve,11_000));
   const sampleAfter=await Promise.all([host,...viewers].map(collectActualPCStats));
+  const cpuAfter = await senderCPU();
+  const elapsed = (performance.now() - cpuStart) / 1000;
+  if ([...cpuBefore.keys()].every(id => cpuAfter.has(id))) {
+    const seconds = [...cpuAfter].reduce((sum, [id, cpu]) => sum + cpu - (cpuBefore.get(id) ?? 0), 0);
+    t.diagnostic(`Sender browser CPU (one core = 100%): ${(seconds / elapsed * 100).toFixed(1)}% over ${elapsed.toFixed(1)} s`);
+  }
+  await cpuSession.detach();
   const actualVideo=sampleAfter.map((rows,index)=>{
     const active=rows.find(row=>row.kind==='video' && row.frames>0);
     const previous=sampleBefore[index].find(row=>row.kind==='video' && row.pc===active?.pc && row.type===active?.type);
@@ -825,10 +966,6 @@ test('gameFocusPausesOnlyTheLocalPreviewAndPreservesSelectedQualityAndRTP', asyn
     assert.ok(active.width > 0 && active.width <= 1920 && active.height > 0 && active.height <= 1080);
     // The general browser run already proves initial 1080p encode/decode and
     // the sender limits. Steady resolution/FPS are measured on fixed hardware.
-    if (process.env.LANSW_FIXED_HARDWARE_PERFORMANCE === '1') {
-      assert.equal(active.width,1920);assert.equal(active.height,1080);
-      assert.ok(fps>=57,`participant ${index} must retain actual 1080p60, observed ${fps.toFixed(2)} FPS`);
-    }
     return { width:active.width, height:active.height, fps };
   });
   await host.evaluate(() => {
@@ -848,9 +985,9 @@ test('gameFocusPausesOnlyTheLocalPreviewAndPreservesSelectedQualityAndRTP', asyn
   const history = report.split(/\r?\n/).filter(line => /^\d{2}:\d{2}:\d{2} · /.test(line));
   const first = history[0];
   assert.match(first, /首个样本（待下次采样计算区间均值）/);
-  const intoGame = history.findIndex(line => line.includes('前台→后台（跨切换区间）'));
-  const inGame = history.findIndex((line, i) => i > intoGame && line.includes(' · 页面后台 · '));
-  const returned = history.findIndex((line, i) => i > inGame && line.includes('后台→前台（跨切换区间）'));
+  const intoGame = history.findIndex(line => line.includes('可见→隐藏（跨切换区间）'));
+  const inGame = history.findIndex((line, i) => i > intoGame && line.includes(' · 页面隐藏 · '));
+  const returned = history.findIndex((line, i) => i > inGame && line.includes('隐藏→可见（跨切换区间）'));
   assert.ok(intoGame >= 0 && inGame > intoGame && returned > inGame, 'both transition intervals surround the stable background sample');
   assert.match(report, /突发关键帧时，短区间的平均码率可能高于用户上限/);
   for (const line of [first, history[intoGame], history[inGame], history[returned]]) t.diagnostic(line.split(' / 编码目标')[0]);
@@ -868,4 +1005,11 @@ test('gameFocusPausesOnlyTheLocalPreviewAndPreservesSelectedQualityAndRTP', asyn
   t.diagnostic('Native encoder evidence with selected quality preserved: ' + JSON.stringify(codecs));
   t.diagnostic('Native encode / two receiver decode with all three microphones: '+JSON.stringify(actualVideo));
   t.diagnostic('Fixed-hardware >=57 FPS acceptance gate: '+(process.env.LANSW_FIXED_HARDWARE_PERFORMANCE === '1' ? 'enabled' : 'not requested; run npm run test:encoding-performance'));
+  if (process.env.LANSW_FIXED_HARDWARE_PERFORMANCE === '1') {
+    for (const [index, row] of actualVideo.entries()) {
+      assert.equal(row.width, 1920);
+      assert.equal(row.height, 1080);
+      assert.ok(row.fps >= 57, `participant ${index} must retain actual 1080p60, observed ${row.fps.toFixed(2)} FPS`);
+    }
+  }
 }));

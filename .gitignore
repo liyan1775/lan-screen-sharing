@@ -5,6 +5,14 @@
 /dist/局域网屏幕共享-*-公开测试版.zip
 /dist/局域网屏幕共享-*-公开测试版.zip.sha256
 /node_modules/
+/tools/latency-lab/runtime/
+/tools/latency-lab/**/*.exe
+/tools/latency-lab/**/*.obj
+/tools/latency-lab/**/*.csv
+/tools/latency-lab/**/*.json
+/tools/latency-lab/**/*.partial
+/tools/latency-lab/**/*.ndjson
+/tools/latency-lab/**/*.log
 /.superpowers/
 /dist/release-*/
 /docs/design-research/visual-fidelity-baseline/

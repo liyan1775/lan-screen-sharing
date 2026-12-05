@@ -49,6 +49,24 @@ test('a publisher waits for the local transport budget before attaching its capt
   assert.equal(PC.instances[0].senders[0].track,video);assert.equal(PC.instances[0].senders[1].track,audio);
   await relay.close();
 });
+
+test('relay keeps the original screen detached until its limits are confirmed and retries without switching codecs', async t => {
+  const {relay, calls} = fixture(t);
+  let refused = false, allow = false;
+  relay.bindVideo = async source => {
+    if (!allow) {refused = true; return false;}
+    await source.videoSender.replaceTrack(source.video);
+    return true;
+  };
+  const track = {kind:'video'}, starting = relay.start(track, null);
+  while (!refused) await new Promise(setImmediate);
+  assert.equal(relay.source.videoSender.track, null);
+  allow = true;
+  await starting;
+  assert.equal(relay.source.videoSender.track, track);
+  assert.equal(calls.filter(c => c.action === 'start').length, 1);
+  await relay.close();
+});
 test('receiver negotiation is restricted to the authenticated presenter and current epoch',async t=>{
   const {relay,signals,closed}=fixture(t);
   await relay.handle('screen.ready',{fromPeerId:'stranger',epoch:'one'});await relay.handle('screen.ready',{fromPeerId:'viewer',epoch:'one'});

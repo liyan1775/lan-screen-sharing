@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MeshMedia } from '../../internal/web/assets/media.js';
+import {screenSender} from './helpers/screen-sender.js';
 
 class PeerConnection {
   static sequence = 0;
@@ -11,7 +12,7 @@ class PeerConnection {
   transceivers = [];
   addedCandidates = [];
   addTransceiver(kind, { direction }) {
-    const sender = { track: null, async replaceTrack(track) { this.track = track; } };
+    const sender = screenSender();
     const tx = { sender, receiver: { track: { kind } }, direction, mid: null };
     this.transceivers.push(tx);
     return tx;

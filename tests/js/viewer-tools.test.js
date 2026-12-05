@@ -104,6 +104,22 @@ test('pending PiP closes on presenter change and activation rejection offers a r
   assert.match(notices.at(-1), /再点一次/);
 });
 
+test('PiP reserves a paused local preview and waits for its restored frame', async () => {
+  const {tools, video, pip, Event, calls} = fixture();
+  video.readyState = 0;
+  tools.setPresentation('local', false, true);
+  assert.equal(pip.getAttribute('aria-disabled'), 'false');
+  pip.click();
+  assert.equal(tools.keepsPreview(), true);
+  assert.deepEqual(calls(), [0, 0]);
+  tools.setPresentation('local', true, true);
+  video.readyState = 2;
+  video.dispatchEvent(new Event('loadeddata'));
+  await new Promise(setImmediate);
+  assert.deepEqual(calls(), [1, 0]);
+  assert.equal(tools.keepsPreview(), true);
+});
+
 test('screenshot needs a valid frame and exports the original resolution as PNG', async () => {
   const {tools, video, capture, Event} = fixture();
   tools.setPresentation('first', true);

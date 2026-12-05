@@ -98,6 +98,8 @@ export class MeshMedia extends EventTarget {
     this.screenStream = null;
     this.pendingScreenStream = null;
     this.screenVideoTrack = null;
+    this.localPreviewPaused = false;
+    this.capturePolicy = null;
     this.systemAudioTrack = null;
     this.microphoneTrack = null;
     this.microphoneGeneration = 0;
@@ -107,6 +109,10 @@ export class MeshMedia extends EventTarget {
     this.isolation = isolationStatus({ supported: false });
     this.quality = '1080p60';
     this.noNetworkPriority = new WeakSet();
+    this.senderQualityQueue = new WeakMap();
+    this.pausedSenders = new WeakSet();
+    this.rejectedSenders = new WeakSet();
+    this.senderRetry = new WeakMap();
     this.pauseBackgroundPreview = true;
     this.audioElements = new Map();
     this.blockedAudio = new Set();
@@ -125,6 +131,8 @@ export class MeshMedia extends EventTarget {
     this.shareCursor = false;
     this.relay = new ScreenRelay(roomClient, {
       peerIds:() => [...this.peers.keys()], presenter:() => this.presenterPeerId,
+      bindVideo:source => this.configureScreenSender(source.videoSender, source.video,
+        () => this.relay.source === source, {bind:true, retry:false}),
       applyQuality:(sender, options) => this.applyVideoQuality(sender, options), onTrack:(id,role,track) => this.receiveTrack(id,role,track),
       onViewClosed:id => {
         this.remoteScreens.delete(id);
@@ -156,7 +164,15 @@ export class MeshMedia extends EventTarget {
     const isHostViewerPair = this.selfRole === 'host' || role === 'host';
     const shouldOffer = isHostViewerPair ? this.selfRole === 'host' : this.selfPeerId < peerId;
     const peer = this.openVoicePeer(peerId, role, { shouldOffer, retries: 0, retired: new Set() });
-    if (this.usesScreenRelay && this.screenVideoTrack) void this.relay.start(this.screenVideoTrack,this.systemAudioTrack).then(() => this.relay.announce(peerId)).catch(error => this.relay.onError(error));
+    if (this.usesScreenRelay && this.screenVideoTrack) {
+      const track = this.screenVideoTrack;
+      const sameMember = () => this.peers.get(peerId)?.link === peer.link;
+      void this.syncCapturePolicy().then(async () => {
+        if (this.captureStandby || this.screenVideoTrack !== track || track.readyState === 'ended' || !sameMember()) return;
+        await this.relay.start(track, this.systemAudioTrack);
+        if (sameMember()) this.relay.announce(peerId);
+      }).catch(error => this.relay.onError(error));
+    }
     return peer;
   }
 
@@ -188,9 +204,8 @@ export class MeshMedia extends EventTarget {
       peer.systemAudioSender = [...peer.localRoles].find(([, trackRole]) => trackRole === 'systemAudio')?.[0].sender ?? null;
       void this.syncMicrophoneSender(peer, peer.voiceSender).catch(() => {});
       {
-        void peer.screenSender.replaceTrack(this.usesScreenRelay ? null : this.screenVideoTrack).catch(() => {});
+        void this.bindScreenSender(peer).catch(() => {});
         void peer.systemAudioSender.replaceTrack(!this.usesScreenRelay && this.captureMode === 'combined' ? this.systemAudioTrack : null).catch(() => {});
-        this.applyVideoQuality(peer.screenSender);
       }
     }
 
@@ -332,13 +347,12 @@ export class MeshMedia extends EventTarget {
     // decides which local track, if any, is allowed to use that sender.
     await Promise.all([...localRoles].map(([transceiver, role]) => {
       if (role === 'microphone') return this.syncMicrophoneSender(peer, transceiver.sender);
+      if (role === 'screenVideo') return this.bindScreenSender(peer);
       const track = this.usesScreenRelay ? null
-        : role === 'screenVideo' ? this.screenVideoTrack
           : role === 'systemAudio' && this.captureMode === 'combined' ? this.systemAudioTrack
             : null;
       return transceiver.sender.replaceTrack(track);
     }));
-    if (peer.screenSender) this.applyVideoQuality(peer.screenSender);
   }
 
   async negotiate(peer) {
@@ -478,12 +492,11 @@ export class MeshMedia extends EventTarget {
     const previousStream = this.screenStream;
     this.screenStream = stream;
     this.screenVideoTrack = stream?.getVideoTracks?.()[0] ?? null;
+    this.capturePolicy = null;
     this.systemAudioTrack = mode === 'combined' ? stream?.getAudioTracks?.()[0] ?? null : null;
     this.captureMode = mode;
     this.isolation = isolation;
     this.onState({state:'screen_stats_changed'});
-    if (this.screenVideoTrack) await this.applyCaptureQuality();
-    if (generation !== this.captureGeneration || this.screenStream !== stream) return;
     if (this.screenVideoTrack) {
       const capturedTrack = this.screenVideoTrack;
       capturedTrack.addEventListener('ended', () => {
@@ -491,18 +504,36 @@ export class MeshMedia extends EventTarget {
           void this.setScreenStream(null, {ended:true}).catch(() => {});
         }
       }, { once: true });
+      const surfaceChanged = () => {
+        if (this.screenVideoTrack === capturedTrack) void this.refreshVideoQuality();
+      };
+      capturedTrack.addEventListener('capturehandlechange', surfaceChanged);
+      const surfaceSize = () => {
+        const {displaySurface, width, height} = capturedTrack.getSettings?.() ?? {};
+        return [displaySurface, width, height].join('/');
+      };
+      let surface = surfaceSize();
+      capturedTrack.addEventListener('configurationchange', () => {
+        const next = surfaceSize();
+        if (next !== surface) { surface = next; surfaceChanged(); }
+      });
+      await this.applyCaptureQuality();
     }
+    if (generation !== this.captureGeneration || this.screenStream !== stream || this.screenVideoTrack?.readyState === 'ended') return;
     try {
       if (this.usesScreenRelay) {
-        if (this.screenVideoTrack && this.peers.size) await this.relay.start(this.screenVideoTrack,this.systemAudioTrack);
+        if (this.screenVideoTrack && this.peers.size) {
+          await this.syncCapturePolicy();
+          if (this.screenStream !== stream) return;
+          if (this.peers.size && !this.captureStandby) await this.relay.start(this.screenVideoTrack,this.systemAudioTrack);
+        }
         else await this.relay.stopSource();
       } else await Promise.all([...this.peers].map(async ([peerId, peer]) => {
         if (!peer.screenSender) return;
         try {
-          await peer.screenSender.replaceTrack(this.screenVideoTrack);
+          await this.bindScreenSender(peer, peerId);
           if (this.peers.get(peerId) !== peer) return;
           await peer.systemAudioSender.replaceTrack(mode === 'combined' ? this.systemAudioTrack : null);
-          if (this.screenVideoTrack) await this.applyVideoQuality(peer.screenSender);
         } catch (error) {
           if (this.peers.get(peerId) === peer) throw error;
         }
@@ -516,6 +547,7 @@ export class MeshMedia extends EventTarget {
       await Promise.allSettled([...this.peers.values()].flatMap((peer) => [peer.screenSender?.replaceTrack(null), peer.systemAudioSender?.replaceTrack(null)]));
       this.screenStream?.getTracks().forEach((track) => track.stop());
       this.screenStream = null; this.screenVideoTrack = null; this.systemAudioTrack = null;
+      this.capturePolicy = null;
       previousStream?.getTracks().forEach((track) => track.stop());
       await this.client.releasePresentation?.(captureRoomId).catch(() => {});
       this.ownsPresentation = false;
@@ -784,19 +816,39 @@ export class MeshMedia extends EventTarget {
 
   async setQuality(quality) {
     if (!QUALITY[quality]) return false;
+    const previous = QUALITY[this.quality], next = QUALITY[quality];
     this.quality = quality;
-    await this.refreshVideoQuality();
-    return true;
+    if (next.bitrate < previous.bitrate || next.fps < previous.fps || next.width < previous.width || next.height < previous.height) {
+      // Stop delivering the previous profile before applying a smaller limit.
+      await Promise.all(this.screenSenderRoutes().map(async ({sender}) => {
+        if (!sender.track) return;
+        this.pausedSenders.add(sender);
+        await this.detachScreenSender(sender);
+      }));
+    }
+    return this.refreshVideoQuality();
+  }
+
+  screenSenderRoutes() {
+    if (this.usesScreenRelay) {
+      return [this.relay.source, this.relay.previousSource].filter(source => source?.videoSender && (source.started || source.videoSender.track || this.pausedSenders.has(source.videoSender)))
+        .map(source => ({sender:source.videoSender, current:() => this.relay.source === source || this.relay.previousSource === source}));
+    }
+    return [...this.peers].filter(([,peer]) => peer.screenSender)
+      .map(([id,peer]) => ({sender:peer.screenSender, current:() => this.peers.get(id) === peer}));
   }
 
   async refreshVideoQuality() {
     const generation = this.captureGeneration;
-    await this.applyCaptureQuality();
-    if (generation !== this.captureGeneration) return;
-    const senders = [...this.peers.values()].map((peer) => peer.screenSender).filter(Boolean);
-    if (this.usesScreenRelay && this.relay.source?.videoSender) senders.push(this.relay.source.videoSender);
-    await Promise.all(senders.map((sender) => this.applyVideoQuality(sender)));
-    this.publishQualityState();
+    if (!this.screenVideoTrack) await this.applyCaptureQuality();
+    return this.withActiveCapture(async () => {
+      if (generation !== this.captureGeneration) return false;
+      const track = this.screenVideoTrack;
+      const applied = await Promise.all(this.screenSenderRoutes().map(({sender,current}) =>
+        track ? this.configureScreenSender(sender, track, current) : this.applyVideoQuality(sender)));
+      this.publishQualityState();
+      return applied.every(Boolean);
+    });
   }
 
   publishQualityState() {
@@ -807,7 +859,8 @@ export class MeshMedia extends EventTarget {
     if (!sender?.getParameters || !sender?.setParameters) return false;
     try {
       const selected = QUALITY[this.quality];
-      const limit = this.relay?.source?.videoSender === sender && this.relay.source.qualityLimit;
+      const relaySource = [this.relay?.source, this.relay?.previousSource].find(item => item?.videoSender === sender);
+      const limit = relaySource?.qualityLimit;
       const target = limit ? {
         width:Math.min(selected.width, limit.width), height:Math.min(selected.height, limit.height),
         fps:Math.min(selected.fps, limit.fps), bitrate:Math.min(selected.bitrate, limit.bitrate),
@@ -815,16 +868,21 @@ export class MeshMedia extends EventTarget {
       const parameters = sender.getParameters();
       const source = this.screenVideoTrack?.getSettings?.() ?? {};
       const scale = Math.max(1, (source.width ?? target.width) / target.width, (source.height ?? target.height) / target.height);
+      // The absolute WebRTC restriction follows orientation. A square limit
+      // preserves the selected maximum height when the capture is portrait.
+      const maxWidth = source.height > source.width ? Math.min(target.width, target.height) : target.width;
+      const bounds = {maxWidth, maxHeight:target.height};
       const current = parameters.encodings?.[0];
       const useNetworkPriority = !!current && 'networkPriority' in current && !this.noNetworkPriority.has(sender);
       if (parameters.degradationPreference === 'maintain-resolution' && current?.maxBitrate === target.bitrate
         && current.maxFramerate === target.fps && current.scaleResolutionDownBy === scale
+        && current.scaleResolutionDownTo?.maxWidth === maxWidth && current.scaleResolutionDownTo.maxHeight === target.height
         && (!useNetworkPriority || current.networkPriority === 'high')) return true;
       const apply = (params, resolution, priority) => {
         if (resolution) params.degradationPreference = 'maintain-resolution';
         if (!params.encodings?.length) params.encodings = [{}];
         const encoding = params.encodings[0];
-        Object.assign(encoding, {maxBitrate:target.bitrate, maxFramerate:target.fps, scaleResolutionDownBy:scale});
+        Object.assign(encoding, {maxBitrate:target.bitrate, maxFramerate:target.fps, scaleResolutionDownBy:scale, scaleResolutionDownTo:bounds});
         if (priority) encoding.networkPriority = 'high';
         else delete encoding.networkPriority;
         return sender.setParameters(params);
@@ -850,33 +908,199 @@ export class MeshMedia extends EventTarget {
       if (!confirm) return true;
       const applied = sender.getParameters().encodings?.[0];
       return applied?.maxBitrate === target.bitrate && applied.maxFramerate === target.fps
-        && (!limit || applied.scaleResolutionDownBy === scale);
+        && (!applied.scaleResolutionDownTo || (applied.scaleResolutionDownTo.maxWidth === maxWidth && applied.scaleResolutionDownTo.maxHeight === target.height))
+        && (applied.scaleResolutionDownBy ?? 1) === scale;
     } catch {
       this.onState({ state: 'quality_unsupported', message: '浏览器不支持应用部分发送质量目标；仍显示实际统计。' });
       return false;
     }
   }
 
-  async applyCaptureQuality() {
-    const track = this.screenVideoTrack ?? this.pendingScreenStream?.getVideoTracks?.()[0];
+  get captureStandby() {
+    return !!this.screenVideoTrack && this.capturePolicy?.track === this.screenVideoTrack && this.capturePolicy.standby;
+  }
+
+  setLocalPreviewPaused(paused) {
+    this.localPreviewPaused = paused;
+    void this.syncCapturePolicy();
+    return !this.capturePolicy?.entering && !this.captureStandby;
+  }
+
+  wantsStandby() {
+    return this.localPreviewPaused && !this.capturePolicy?.settingsChanges && !this.peers.size &&
+      !this.client.room?.members?.some(member => member.peerId !== this.selfPeerId);
+  }
+
+  async withActiveCapture(change) {
+    if (!this.screenVideoTrack) return change();
+    const ready = this.syncCapturePolicy(true);
+    const policy = this.capturePolicy;
+    if (!policy) return;
+    policy.settingsChanges = (policy.settingsChanges || 0) + 1;
+    try {
+      await ready;
+      if (this.capturePolicy === policy) return await change();
+    } finally {
+      policy.settingsChanges--;
+      if (this.capturePolicy === policy) await this.syncCapturePolicy();
+    }
+  }
+
+  async readyForScreenPeer(peer, track, peerId = peer.peerId) {
+    await this.syncCapturePolicy();
+    return this.screenVideoTrack === track && track.readyState !== 'ended' && !this.captureStandby && this.peers.get(peerId) === peer;
+  }
+
+  async bindScreenSender(peer, peerId = peer.peerId) {
+    const track = this.screenVideoTrack;
+    if (!track || this.usesScreenRelay) return peer.screenSender.replaceTrack(null);
+    if (await this.readyForScreenPeer(peer, track, peerId) && this.screenVideoTrack === track && this.peers.get(peerId) === peer) {
+      return this.configureScreenSender(peer.screenSender, track, () => this.peers.get(peerId) === peer, {bind:true});
+    }
+  }
+
+  async detachScreenSender(sender) {
+    try {
+      await sender.replaceTrack(null);
+    } catch (error) {
+      // A broken sender which refuses detachment must not keep its old stream.
+      const source = [this.relay.source, this.relay.previousSource].find(item => item?.videoSender === sender);
+      const peer = [...this.peers.values()].find(item => item.screenSender === sender);
+      if (source) {
+        source.pc.close();
+        if (source === this.relay.previousSource) await this.relay.releasePreviousSource();
+        else {
+          const track = this.screenVideoTrack;
+          await this.relay.stopTransport();
+          if (track && this.screenVideoTrack === track && this.peers.size) {
+            void this.relay.start(track, this.systemAudioTrack).then(() => this.relay.announce()).catch(e => this.relay.onError(e));
+          }
+        }
+      } else if (peer?.pc) {
+        peer.pc.close();
+        this.recoverVoice(peer, 'signaling_error');
+      } else throw error;
+      this.onState({state:'quality_unsupported', message:'旧画面连接未能暂停，正在按所选画质重新连接。'});
+    }
+  }
+
+  configureScreenSender(sender, track, current, {bind = false, retry = true} = {}) {
+    const valid = () => this.screenVideoTrack === track && track.readyState !== 'ended' && current();
+    const previous = this.senderQualityQueue.get(sender) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(async () => {
+      if (!valid()) return false;
+      const quality = this.quality;
+      const accepted = await this.applyVideoQuality(sender, {confirm:true});
+      if (!valid()) return false;
+      if (accepted && quality === this.quality) {
+        if ((bind || this.pausedSenders.has(sender)) && sender.track !== track) await sender.replaceTrack(track);
+        if (valid() && quality === this.quality) {
+          this.pausedSenders.delete(sender);
+          this.rejectedSenders.delete(sender);
+          this.clearTimer(this.senderRetry.get(sender));
+          this.senderRetry.delete(sender);
+          return true;
+        }
+      }
+      if (sender.track) await this.detachScreenSender(sender);
+      if (!valid()) return false;
+      this.pausedSenders.add(sender);
+      if (!this.rejectedSenders.has(sender)) {
+        this.rejectedSenders.add(sender);
+        this.onState({state:'quality_unsupported', message:'浏览器暂未确认所选画质上限，已暂停发送画面，正在重试。'});
+      }
+      if (retry && !this.senderRetry.has(sender)) {
+        const timer = this.voiceTimer(() => {
+          this.senderRetry.delete(sender);
+          if (valid()) void this.configureScreenSender(sender, track, current, {bind:true}).catch(error => this.relay.onError(error));
+        }, 1000);
+        this.senderRetry.set(sender, timer);
+      }
+      return false;
+    });
+    this.senderQualityQueue.set(sender, task);
+    return task;
+  }
+
+  // All writes for a live track share one worker. Re-read membership, preview
+  // demand and the selected quality after each browser promise settles.
+  syncCapturePolicy(forceQuality = false) {
+    const track = this.screenVideoTrack;
+    if (!track || track.readyState === 'ended') return Promise.resolve(false);
+    if (this.capturePolicy?.track !== track) {
+      this.capturePolicy = {track, standby:false, force:0, work:null, idleRefused:false};
+    }
+    const policy = this.capturePolicy;
+    if (forceQuality) policy.force++;
+    if (!this.wantsStandby()) policy.idleRefused = false;
+    if (policy.work) return policy.work;
+    const needsChange = () => policy.force || this.wantsStandby() !== policy.standby && !policy.idleRefused;
+    if (!needsChange()) return Promise.resolve(true);
+    policy.work = Promise.resolve().then(() => this.reconcileCapturePolicy(policy, needsChange));
+    return policy.work;
+  }
+
+  async reconcileCapturePolicy(policy, needsChange) {
+    const {track} = policy;
+    try {
+      let ok = true, retries = 0;
+      while (this.capturePolicy === policy && track.readyState !== 'ended' && needsChange()) {
+        const force = policy.force;
+        const idle = !force && this.wantsStandby();
+        policy.entering = idle;
+        ok = await this.writeCaptureQuality(track, idle, retries === 0);
+        policy.entering = false;
+        if (this.capturePolicy !== policy || track.readyState === 'ended') return false;
+        if (ok) {
+          policy.force -= force;
+          policy.standby = idle;
+          retries = 0;
+        } else if (idle) {
+          // Retain full quality until the next preview/viewer demand resets this refusal.
+          policy.idleRefused = true;
+        } else if (policy.standby) {
+          // Keep preview and new senders gated while the browser still has a 1 FPS cap.
+          await new Promise(resolve => this.setTimer(resolve, Math.min(1000, 100 * 2 ** Math.min(retries++, 4))));
+        } else {
+          policy.force -= force;
+        }
+      }
+      return ok;
+    } finally {
+      if (this.capturePolicy === policy) {
+        policy.work = null;
+        this.onState({state:'capture_mode_changed'});
+      }
+    }
+  }
+
+  applyCaptureQuality() {
+    if (this.screenVideoTrack) return this.syncCapturePolicy(true);
+    return this.writeCaptureQuality(this.pendingScreenStream?.getVideoTracks?.()[0]);
+  }
+
+  async writeCaptureQuality(track, idle = false, notifyFailure = true) {
     if (!track) return true;
     try {
       track.contentHint = 'motion';
       if (typeof track.applyConstraints !== 'function') return false;
       const constraints = captureVideoConstraints(this.quality, this.shareCursor);
+      if (idle) constraints.frameRate = {ideal:1, max:1};
       const current = track.getConstraints?.();
       if (current?.cursor === constraints.cursor && ['width', 'height', 'frameRate'].every(key => current[key]?.ideal === constraints[key].ideal && current[key]?.max === constraints[key].max)) return true;
       await track.applyConstraints(constraints);
+      const accepted = track.getConstraints?.().frameRate;
+      if (!idle && accepted?.max === 1) throw new Error('standby cap still active');
       return true;
     } catch {
-      this.onState({ state: 'capture_quality_unsupported', message: '浏览器未能应用部分采集画质设置，仍按当前采集设置共享；请查看采集与实际发送帧率。' });
+      if (notifyFailure) this.onState({ state: 'capture_quality_unsupported', message: idle ? '浏览器未接受低干扰待机，已保留原画质。' : this.captureStandby ? '正在重试恢复共享画质，恢复后继续显示画面。' : '浏览器未能应用部分采集画质设置，仍按当前采集设置共享；请查看采集与实际发送帧率。' });
       return false;
     }
   }
 
   async setShareCursor(value) {
     this.shareCursor = !!value;
-    return this.applyCaptureQuality();
+    return this.screenVideoTrack ? this.withActiveCapture(() => true) : this.applyCaptureQuality();
   }
 
   setAudioControl(peerId, role, { muted, volume } = {}) {
@@ -1104,6 +1328,7 @@ export class MeshMedia extends EventTarget {
     this.closeVoicePeer(peer, peerId);
     let sourceClosed;
     if (this.usesScreenRelay) { this.relay.removePeer(peerId, departed); if (!this.peers.size) sourceClosed = this.relay.stopTransport(); }
+    void this.syncCapturePolicy();
     this.onState({ state: 'peer_closed', peerId });
     await sourceClosed;
   }
@@ -1119,6 +1344,8 @@ export class MeshMedia extends EventTarget {
     this.preparingScreenStream = null;
     this.captureAttempt = null;
     this.screenStream = null; this.pendingScreenStream = null; this.screenVideoTrack = null; this.systemAudioTrack = null; this.microphoneTrack = null;
+    this.capturePolicy = null;
+    this.localPreviewPaused = false;
     this.captureMode = 'limited';
     this.ownsPresentation = false;
     this.presenterPeerId = '';

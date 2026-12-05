@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MeshMedia } from '../../internal/web/assets/media.js';
+import {screenSender} from './helpers/screen-sender.js';
 import { formatSystemAudioDiagnostics } from '../../internal/web/assets/system-audio-isolation.js';
 
 function installCapture(stream, supported = { restrictOwnAudio: true }) {
@@ -149,7 +150,7 @@ for (const withAudio of [false, true]) {
     const { media, messages, states } = createMedia();
     const sentAudio = [];
     media.peers.set('friend', {
-      screenSender: { async replaceTrack(track) { assert.equal(track, video); } },
+      screenSender: screenSender(track => assert.equal(track, video)),
       systemAudioSender: { async replaceTrack(track) { sentAudio.push(track); } },
     });
     media.systemAudioDiagnostics = { displaySurface: 'browser', audioAvailable: true };

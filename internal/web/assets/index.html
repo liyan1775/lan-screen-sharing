@@ -156,15 +156,16 @@
   <section aria-labelledby="sharing-settings-title" class="settings-basic"><h3 id="sharing-settings-title">共享</h3><label>共享模式<select id="share-mode"><option value="combined" selected>画面 + 屏幕系统音频 + 语音</option><option value="limited">画面 + 房间语音（无共享声音）</option></select></label><div class="media-controls">
             <div id="vp8ModeReminder" class="encoding-reminder" hidden><div><strong>兼容模式（仅 VP8）已开启</strong><p class="hint">共享时 CPU 占用可能更高。排障结束后可恢复自动编码。</p></div><button id="restoreAutoEncoding" class="button" type="button">恢复自动编码</button></div>
             <label class="select-control">我的共享画质<select id="quality-target"><option value="1080p60">1080p · 60 FPS</option><option value="720p60">720p · 60 FPS</option><option value="720p30">720p · 30 FPS</option></select></label>
-            <label class="room-visibility"><span>切到游戏时暂停本机预览</span><input id="pause-background-preview" type="checkbox" checked aria-describedby="pause-background-preview-help"></label><p id="pause-background-preview-help" class="hint">释放本机预览使用的资源。直播发送、声音和所选画质继续；回到页面立即恢复预览。</p>
+            <label class="room-visibility"><span>切到游戏时暂停本机预览</span><input id="pause-background-preview" type="checkbox" checked aria-describedby="pause-background-preview-help"></label><p id="pause-background-preview-help" class="hint">无人观看时，切回游戏暂停预览，共享进入 1 FPS 待机。朋友加入或你恢复预览时，自动回到所选画质。</p>
             
           </div><label class="room-visibility"><span>共享我的鼠标（浏览器支持时生效）</span><input id="share-cursor" type="checkbox"></label><p id="system-audio-note" class="hint" role="status">打游戏选整个屏幕，看 B 站或网页视频选单个浏览器标签页，展示单个软件可直接选应用窗口（仅画面，房间语音不受影响）。需要共享整屏或标签页的声音时，请在浏览器选择器中开启共享音频。</p><button id="stop-system-audio" class="button button-secondary" type="button" disabled>停止共享系统声音</button></section><details class="settings-section"><summary>连接与兼容性诊断</summary>
           
-          <label class="encoding-control" for="videoEncodingMode">视频编码模式（排障用）<select id="videoEncodingMode" aria-describedby="encoding-mode-help" disabled><option value="auto">自动（优先硬件 H.264）</option><option value="vp8">兼容模式（仅 VP8）</option></select></label>
-          <p id="encoding-mode-help" class="hint">仅在绿屏、花屏、硬编报错或排查显卡编码异常时切换。日常直播保持「自动」，画质更稳，CPU 占用更低。</p>
           <p id="actual-stats" class="stats-line">实际统计：等待媒体连接</p>
           <p id="capture-stats" class="stats-line" hidden></p>
           <p id="performance-hint" class="hint" hidden></p>
+          <p id="game-latency-help" class="hint">玩 CS2 等游戏时，若操作有延迟，可在游戏内开启低延迟模式（如 Reflex），或适当限制游戏帧率，给显卡留一点余量。</p>
+          <label class="encoding-control" for="videoEncodingMode">视频编码模式（排障用）<select id="videoEncodingMode" aria-describedby="encoding-mode-help" disabled><option value="auto">自动（优先硬件 H.264）</option><option value="vp8">兼容模式（仅 VP8）</option></select></label>
+          <p id="encoding-mode-help" class="hint">遇到绿屏、花屏或编码卡顿时，可试用 VP8 软件编码。日常共享建议保持「自动」。</p>
           <div class="button-row"><button id="copy-media-diagnostics" class="button button-light" type="button">复制媒体诊断</button></div>
           <p class="hint">共享时，关闭诊断面板或切到游戏后约每 10 秒记录一次。返回这里点“复制媒体诊断”，可查看最近 120 次采样。</p>
           <p class="hint">记录中的实际码率和 QP（视频量化值）是区间平均值。复制的诊断还包括关键帧请求、丢包和重传的区间变化。</p>

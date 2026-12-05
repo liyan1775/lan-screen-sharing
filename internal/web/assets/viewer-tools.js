@@ -46,7 +46,7 @@ export async function downloadVideoFrame({documentRef, video, url = URL, date = 
 export function bindViewerTools({documentRef = document, stage, video, pip, capture, smaller, reset, larger,
   onNotice = () => {}, onDrag = () => {}, onPipChange = () => {}, ResizeObserverImpl = globalThis.ResizeObserver}) {
   let view = {scale: 1, x: 0, y: 0};
-  let presentation = '', available = false, generation = 0;
+  let presentation = '', available = false, canWakePreview = false, generation = 0;
   let drag = null, pendingPip = false, exitingPip = null;
   let capturing = false;
   const activePip = () => documentRef.pictureInPictureElement === video;
@@ -61,8 +61,8 @@ export function bindViewerTools({documentRef = document, stage, video, pip, capt
     const label = pip.querySelector('.button-label') || pip;
     label.textContent = active ? '退出画中画' : '画中画';
     pip.setAttribute('aria-pressed', String(active));
-    pip.title = active ? '退出画中画' : !supported ? '当前浏览器不支持画中画' : !hasFrame() ? '画面就绪后可使用画中画' : '在悬浮小窗中观看';
-    setUnavailable(pip, !active && (!supported || !hasFrame()));
+    pip.title = active ? '退出画中画' : !supported ? '当前浏览器不支持画中画' : !hasFrame() && !canWakePreview ? '画面就绪后可使用画中画' : '在悬浮小窗中观看';
+    setUnavailable(pip, !active && (!supported || !hasFrame() && !canWakePreview));
     setUnavailable(capture, !hasFrame() || capturing);
     setUnavailable(smaller, !hasFrame() || view.scale <= 1);
     setUnavailable(reset, !hasFrame() || view.scale === 1);
@@ -118,10 +118,24 @@ export function bindViewerTools({documentRef = document, stage, video, pip, capt
       catch { onNotice('暂时无法关闭画中画，请再点一次。'); }
       return;
     }
-    if (!hasFrame() || !canPictureInPicture(documentRef, video)) return;
+    if ((!hasFrame() && !canWakePreview) || !canPictureInPicture(documentRef, video)) return;
     const requestGeneration = generation;
     pendingPip = true;
     try {
+      onPipChange();
+      if (!hasFrame() && canWakePreview) {
+        // A paused local preview has no attached stream. Wait for its first
+        // restored frame, within the browser's transient user activation.
+        await new Promise((resolve, reject) => {
+          const ready = () => {
+            clearTimeout(timeout);
+            video.removeEventListener('loadeddata', ready);
+            if (hasFrame()) resolve(); else reject(new Error('preview unavailable'));
+          };
+          const timeout = setTimeout(ready, 3000);
+          video.addEventListener('loadeddata', ready);
+        });
+      }
       if (documentRef.fullscreenElement) await documentRef.exitFullscreen();
       if (requestGeneration !== generation || !hasFrame()) return;
       // In the usual path this call runs directly in the click's activation.
@@ -200,8 +214,9 @@ export function bindViewerTools({documentRef = document, stage, video, pip, capt
   return {
     canDoubleClick: () => view.scale === 1 && !drag,
     keepsPreview: () => pendingPip || activePip(),
-    setPresentation(nextPresentation, nextAvailable) {
+    setPresentation(nextPresentation, nextAvailable, nextCanWakePreview = false) {
       available = !!nextAvailable;
+      canWakePreview = !!nextCanWakePreview;
       if (presentation !== nextPresentation) {
         presentation = nextPresentation;
         generation++;

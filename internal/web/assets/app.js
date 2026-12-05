@@ -1,4 +1,4 @@
-import { MeshMedia } from './media.js';
+import { MeshMedia, QUALITY } from './media.js';
 import { defaultAudioControl, defaultAudioVolume, isolationStatus, roomSummary } from './state.js';
 import { RoomClient, ERROR_TEXT } from './client.js';
 import { bindToast, createRoomUIState, resetShareControls } from './ui-state.js';
@@ -101,6 +101,7 @@ let restoringPage = false;
 let pendingMicRestore = null, micRestoreAttempt = null;
 let intentionalRoomExit = false;
 let latestMediaRows = [];
+let recentSendSamples = [];
 let lastMediaSampleAt = 0;
 let statsInFlight = null;
 let statsUnavailable = false;
@@ -657,6 +658,11 @@ function addAudioControl(peerId, role) {
 }
 
 function handleMediaState(state) {
+  if (state.state === 'capture_mode_changed') {
+    updatePresentation();
+    captureModeChanged();
+    return;
+  }
   if (state.state === 'screen_stats_changed') {
     syncStatsContext();
     renderQuality();
@@ -707,11 +713,8 @@ function handleMediaState(state) {
 function showSharedCapture(result) {
   media.setVoiceOnly(false);
   roomUI.set({voiceOnly:false});
-  screenFullscreen.setAvailable(true);
-  playerPointer.setAvailable(true);
-  ui.remoteScreen.muted = true; setPreviewStream(ui.remoteScreen, result.stream);
+  ui.remoteScreen.muted = true;
   ui.isolation.textContent = result.isolation.label; ui.isolation.dataset.state = result.isolation.state;
-  document.querySelector('.screen-stage').classList.add('has-video');
   $('#start-share').disabled = true;
   $('#stop-share').disabled = false; $('#stop-share').textContent = '停止共享';
   updateSystemAudioUI();
@@ -940,7 +943,8 @@ $('#stop-share').addEventListener('click', async () => {
   updateSystemAudioUI();
 });
 
-$('#share-mode').addEventListener('change', () => {
+$('#share-mode').addEventListener('change', async () => {
+  if (media.screenVideoTrack) await media.applyCaptureQuality();
   preferences.set({shareMode: ui.shareMode.value});
   updateSystemAudioUI();
   if (!media.pendingScreenStream) return;
@@ -977,7 +981,7 @@ async function changeEncodingMode(mode) {
   encodingChanging = true;
   $('#videoEncodingMode').disabled = $('#restoreAutoEncoding').disabled = true;
   try {
-    const codec = await media.relay.setEncodingPreference(mode);
+    const codec = await media.withActiveCapture(() => media.relay.setEncodingPreference(mode));
     preferences.set({videoEncodingMode: mode});
     if (await preferences.flush()) {
       notice(mode === 'vp8' ? '已切换为兼容编码（VP8）' : codec === 'vp8'
@@ -1011,6 +1015,7 @@ $('#copy-media-diagnostics').addEventListener('click', async () => {
   // same browser timestamp and lose the interval bitrate and QP in the copy.
   if (statsInFlight || !latestMediaRows.length || performance.now() - lastMediaSampleAt >= 2000) await sampleStats();
   const report = [formatMediaDiagnostics({ track: media.screenVideoTrack, rows: latestMediaRows, target: ui.quality.value, shareCursor: media.shareCursor,
+    standby: media.captureStandby, performanceHint: currentPerformanceHint(),
     visibility: document.visibilityState, videoEncodingMode: preferences.values.videoEncodingMode,
     audio: formatSystemAudioDiagnostics(media.systemAudioDiagnostics, navigator.userAgent) }), mediaHistory.format()].join('\n\n');
   try { await navigator.clipboard.writeText(report); notice('已复制媒体诊断'); }
@@ -1259,9 +1264,10 @@ function updatePresentation() {
     (occupiedByOther && client.room?.screenSharing ? media.remoteScreens.get(presenter) : null);
   const hasVideo = !!stream?.getVideoTracks?.().some((track) => track.readyState !== 'ended');
   const pauseLocalPreview = own && media.pauseBackgroundPreview && !viewerTools.keepsPreview() && (document.visibilityState === 'hidden' || document.hasFocus?.() === false);
-  const playing = hasVideo && !pauseLocalPreview;
+  const previewReady = media.setLocalPreviewPaused(pauseLocalPreview);
+  const playing = hasVideo && !pauseLocalPreview && (!media.screenVideoTrack || previewReady);
   viewerTools.setPresentation(!media.voiceOnly && client.room && (media.screenVideoTrack || (occupiedByOther && client.room.screenSharing))
-    ? JSON.stringify([client.room.roomId, presenter || client.peerId]) : '', playing);
+    ? JSON.stringify([client.room.roomId, presenter || client.peerId]) : '', playing, own && !!media.screenVideoTrack && !media.voiceOnly);
   if (ui.remoteScreen.srcObject !== (playing ? stream : null)) setPreviewStream(ui.remoteScreen, playing ? stream : null, () => showRoomToast('浏览器阻止画面播放，请点击画面后重试。'));
   screenStage.classList.toggle('has-video', playing);
   screenFullscreen.setAvailable(playing);
@@ -1307,7 +1313,7 @@ function mediaStatsInputs(kind) {
   const peers = media.usesScreenRelay
     ? [own ? media.relay.source : media.relay.views.get(client.room.presenterPeerId)]
     : own ? [...media.peers.values()] : [media.peers.get(client.room.presenterPeerId)];
-  return own ? [ui.quality.value, qualityUpdate, media.captureGeneration, media.screenVideoTrack, ...peers]
+  return own ? [ui.quality.value, qualityUpdate, media.captureGeneration, media.screenVideoTrack, media.captureStandby, media.peers.size > 0, ...peers]
     : [media.remoteScreens.get(client.room.presenterPeerId), ...peers];
 }
 
@@ -1362,13 +1368,32 @@ async function readStats(kind, isCurrent) {
     statsUnavailable = false;
     latestMediaRows = snapshots.filter(row => row.role === 'screenVideo' &&
       (own ? row.direction === 'outbound-rtp' : row.direction === 'inbound-rtp' && row.peerId === presenter));
-    lastMediaSampleAt = performance.now();
+    const sampledAt = performance.now();
+    if (own && !media.captureStandby && media.peers.size > 0 &&
+        (!recentSendSamples.length || sampledAt - recentSendSamples.at(-1).at >= 1500)) {
+      recentSendSamples.push({at:sampledAt, rows:latestMediaRows});
+      if (recentSendSamples.length > 3) recentSendSamples.shift();
+    }
+    lastMediaSampleAt = sampledAt;
     mediaHistory.record({rows:latestMediaRows, visibility:document.visibilityState, target:ui.quality.value, videoEncodingMode:preferences.values.videoEncodingMode});
   } catch {
     if (!isCurrent()) return;
     statsUnavailable = true;
     latestMediaRows = [];
+    recentSendSamples = [];
   }
+}
+
+function currentPerformanceHint() {
+  if (media.captureStandby || !media.screenVideoTrack || !media.peers.size || statsKind() !== 'share') return '';
+  return formatPerformanceHint(recentSendSamples.map(sample => sample.rows), QUALITY[ui.quality.value]?.fps, preferences.values.videoEncodingMode);
+}
+
+function captureModeChanged() {
+  if (media.captureStandby) mediaHistory.record({standby:true, visibility:document.visibilityState,
+    target:ui.quality.value, videoEncodingMode:preferences.values.videoEncodingMode});
+  syncStatsContext();
+  renderStats();
 }
 
 function renderStats() {
@@ -1381,8 +1406,8 @@ function renderStats() {
       : formatVideoLinks(rows, memberName) || '等待画面传输统计';
   setText(ui.actualStats, text + ' · ' + formatEncodingPreference(preferences.values.videoEncodingMode));
   ui.captureStats.hidden = !media.screenVideoTrack;
-  setText(ui.captureStats, formatCaptureStats(media.screenVideoTrack, rows));
-  const hint = media.screenVideoTrack ? formatPerformanceHint(rows, Number.parseInt(ui.quality.value.slice(-2), 10)) : '';
+  setText(ui.captureStats, formatCaptureStats(media.screenVideoTrack, rows, media.captureStandby));
+  const hint = currentPerformanceHint();
   setText(ui.performanceHint, hint);
   ui.performanceHint.hidden = !hint;
 }
@@ -1395,6 +1420,7 @@ function syncStatsContext() {
     statsInputs = inputs;
     statsGeneration += 1;
     latestMediaRows = [];
+    recentSendSamples = [];
     statsUnavailable = false;
     media.statsPrevious.clear();
     mediaHistory.resetInterval();

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MeshMedia } from '../../internal/web/assets/media.js';
 import { RoomClient } from '../../internal/web/assets/client.js';
+import {screenSender} from './helpers/screen-sender.js';
 
 const track = (kind) => ({ kind, readyState: 'live', stopped: false, getSettings: () => ({}), addEventListener() {}, stop() { this.stopped = true; this.readyState = 'ended'; } });
 const stream = (video) => ({ getVideoTracks: () => [video], getAudioTracks: () => [], getTracks: () => [video] });
@@ -13,7 +14,7 @@ test('an ordinary member can claim and share without touching microphone or peer
   media.setIdentity('ordinary-member','viewer');
   const mic = track('audio'); media.microphoneTrack = mic;
   const sent = [];
-  media.peers.set('other-member', { role:'viewer', screenSender:{async replaceTrack(t) {sent.push(t);}}, systemAudioSender:{async replaceTrack() {}}, pc:{close() {assert.fail('sharing must preserve voice PC');}} });
+  media.peers.set('other-member', { role:'viewer', screenSender:screenSender(t => sent.push(t)), systemAudioSender:{async replaceTrack() {}}, pc:{close() {assert.fail('sharing must preserve voice PC');}} });
   const video = track('video');
   await media.setScreenStream(stream(video));
   assert.equal(claimed,1);
@@ -61,7 +62,7 @@ test('a sender failure closes captured tracks and releases the share slot while 
   const media=new MeshMedia({ async claimPresentation(){}, async releasePresentation(){released++;},sendUnacknowledged(){} });
   media.setIdentity('member','viewer');
   const video=track('video'), mic=track('audio'); media.microphoneTrack=mic;
-  media.peers.set('peer',{screenSender:{async replaceTrack(value){if(value)throw new Error('sender failed');}},systemAudioSender:{async replaceTrack(){}}});
+  media.peers.set('peer',{screenSender:screenSender(value => {if(value)throw new Error('sender failed');}),systemAudioSender:{async replaceTrack(){}}});
   await assert.rejects(media.setScreenStream(stream(video)), /sender failed/);
   assert.equal(video.stopped,true); assert.equal(media.screenStream,null); assert.equal(released,1); assert.equal(mic.stopped,false);
 });

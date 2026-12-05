@@ -82,7 +82,7 @@ class FakePC {
   close() { this.connectionState = 'closed'; }
 }
 
-function setup(t, schedule = fn => queueMicrotask(fn)) {
+function setup(t, schedule = fn => queueMicrotask(fn), applyQuality = async () => true) {
   t.mock.method(globalThis, 'setTimeout', schedule);
   const globals = Object.fromEntries(['RTCPeerConnection','RTCRtpSender','RTCRtpReceiver'].map(key => [key, globalThis[key]]));
   Object.assign(globalThis, { RTCPeerConnection:FakePC, RTCRtpSender:caps, RTCRtpReceiver:caps });
@@ -98,7 +98,7 @@ function setup(t, schedule = fn => queueMicrotask(fn)) {
     },
   };
   const relay = new ScreenRelay(client, {
-    peerIds:() => [...peers], presenter:() => 'a', applyQuality:async () => true,
+    peerIds:() => [...peers], presenter:() => 'a', applyQuality,
     onTrack() {}, onViewClosed() {}, onError:assert.fail, onCodecChange:notice => notices.push(notice),
   });
   return { relay, peers, signals, notices, actions, pending };
@@ -342,17 +342,21 @@ test('a first-frame failure requires current H264 RTP on a connected viewer', as
   await relay.close();
 });
 
-test('a failed H264 parameter confirmation uses VP8 without scheduling peer-based recovery', async t => {
-  const { relay, peers, notices } = setup(t);
+test('a transient parameter failure retries before binding video and keeps the negotiated codec', async t => {
   let confirmed = 0;
-  relay.applyQuality = async (_sender, options) => !options?.confirm || ++confirmed > 1;
+  const { relay, peers, notices } = setup(t, undefined, async (sender, options) => {
+    if (!options?.confirm) return true;
+    assert.equal(sender.track, null);
+    return ++confirmed > 1;
+  });
   const video = { kind:'video',readyState:'live' };
   await relay.start(video,null);
-  assert.equal(relay.source.codecMode,'vp8');
+  assert.equal(confirmed, 2);
+  assert.equal(relay.source.codecMode,'h264');
   assert.equal(relay.source.videoSender.track,video);
-  assert.deepEqual(notices,[{reason:'sharer',peerId:''}]);
+  assert.deepEqual(notices,[]);
   peers.delete('a'); relay.removePeer('a');
-  assert.equal(relay.source.codecMode,'vp8');
+  assert.equal(relay.source.codecMode,'h264');
   await relay.close();
 });
 

@@ -353,6 +353,41 @@ async function runHig(after) {
   await host.locator('input[value="teal"]').check();
   await capture(host,'28-entry-identity-dark');await axe(host,'identity and network dark');
   await checkSettingsSelects(host);
+  const previousViewport = host.viewportSize();
+  const settingsDetails = host.locator('details.settings-section');
+  const detailsWereOpen = await settingsDetails.evaluate(element => element.open);
+  if (!detailsWereOpen) await settingsDetails.locator(':scope > summary').click();
+  // Exercise the longest diagnostics copy in a deterministic layout fixture.
+  // The live polling and rendering path is covered by performance.spec.js.
+  await host.evaluate(async () => {
+    const {formatPerformanceHint} = await import('/assets/media-stats.js');
+    const row = [{role:'screenVideo', direction:'outbound-rtp', fps:24, sourceFps:24, qualityLimitationReason:'bandwidth'}];
+    const hint = document.querySelector('#performance-hint');
+    hint.textContent = formatPerformanceHint([row,row,row],60);
+    hint.hidden = false;
+  });
+  await host.setViewportSize({width:390, height:844});
+  for (const theme of ['light','dark']) {
+    await host.emulateMedia({colorScheme:theme});
+    for (const [id, expected] of [['pause-background-preview-help', /1 FPS.*自动回到所选画质/],
+      ['game-latency-help', /Reflex.*限制游戏帧率/], ['performance-hint', /持续低于.*软件编码.*CPU/]]) {
+      const help = host.locator('#'+id);
+      assert.match(await help.innerText(), expected);
+      await help.evaluate(element => element.scrollIntoView({block:'center'}));
+      await settle(host);
+      const fits = await help.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return element.scrollWidth <= element.clientWidth && rect.left >= 0 && rect.right <= innerWidth &&
+          [rect.top + 1, rect.bottom - 1].every(y => element.contains(document.elementFromPoint(rect.left + rect.width / 2, y)));
+      });
+      assert.ok(fits, theme + ' ' + id + ' fits and remains unobstructed');
+      await capture(host, id+'-'+theme+'-390');
+      await axe(host,id+' '+theme+' 390');
+    }
+  }
+  await host.locator('#performance-hint').evaluate(hint => { hint.textContent=''; hint.hidden=true; });
+  if (!detailsWereOpen) await settingsDetails.locator(':scope > summary').click();
+  await host.setViewportSize(previousViewport);
   evidence.checks.push({check:'all six settings selects and their enabled and disabled options retain opaque 4.5:1 contrast in light and dark, including hover',passed:true});
   await closeSettings(host);
   assert.equal(await host.locator('#entry-identity-name').textContent(),'小雨🌙');

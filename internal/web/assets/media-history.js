@@ -1,4 +1,4 @@
-import { formatEncodingPreference, formatVideoMeasurements } from './media-stats.js';
+import { formatEncodingPreference, formatVideoMeasurements, standbyLabel } from './media-stats.js';
 
 const localClock = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -13,10 +13,10 @@ export class MediaDiagnosticsHistory {
 
   resetInterval() { this.previousVisibility = null; }
 
-  record({ rows = [], visibility = '', target = '', videoEncodingMode, time = Date.now() }) {
+  record({ rows = [], visibility = '', target = '', videoEncodingMode, standby = false, time = Date.now() }) {
     const previous = this.previousVisibility;
-    const current = visibility === 'visible' ? '前台' : visibility === 'hidden' ? '后台' : '状态未知';
-    const video = rows.filter(row => row.role === 'screenVideo')
+    const current = visibility === 'visible' ? '可见' : visibility === 'hidden' ? '隐藏' : '状态未知';
+    const video = standby ? [standbyLabel] : rows.filter(row => row.role === 'screenVideo')
       .map(row => formatVideoMeasurements(row, { history: true, firstSample: previous === null }));
     if (!video.length) return;
     this.previousVisibility = current;

@@ -89,8 +89,13 @@ export function preferScreenCodecs(transceiver, capabilities, mode, viewerProfil
 }
 
 export class ScreenRelay {
-  constructor(client, { peerIds, presenter, applyQuality, onTrack, onViewClosed, onError, onCodecChange = () => {}, onSourceClosed = () => {} }) {
+  constructor(client, { peerIds, presenter, applyQuality, bindVideo, onTrack, onViewClosed, onError, onCodecChange = () => {}, onSourceClosed = () => {} }) {
     Object.assign(this, { client, peerIds, presenter, applyQuality, onTrack, onViewClosed, onError, onCodecChange, onSourceClosed });
+    this.bindVideo = bindVideo ?? (async source => {
+      if (await applyQuality(source.videoSender, {confirm:true}) === false || this.source !== source) return false;
+      await source.videoSender.replaceTrack(source.video);
+      return true;
+    });
     this.share = null;
     this.encodingPreference = 'auto';
     this.source = null;
@@ -244,11 +249,10 @@ export class ScreenRelay {
       // so its first frames do not trigger resolution adaptation at startup.
       await waitForLocalBudget(pc, source.abort.signal);
       if (this.source !== source) return;
-      if (source.qualityLimit && await this.applyQuality(source.videoSender, {confirm:true}) === false) throw new Error(CODEC_MISMATCH);
-      await source.videoSender.replaceTrack(share.video);
-      const quality = await this.applyQuality(source.videoSender, { confirm:true });
+      while (this.source === source && !(await this.bindVideo(source))) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
       if (this.source !== source) return;
-      if (quality === false) throw new Error('浏览器未能确认屏幕共享的码率和帧率上限。');
       if (source.codecMode) await confirmEncoder(source);
       if (this.source !== source) return;
       await source.audioSender.replaceTrack(share.audio);

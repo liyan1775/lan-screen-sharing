@@ -1,7 +1,7 @@
 ﻿param(
   [string]$GoExe = '',
   [string]$GoProxy = '',
-  [string]$BuildVersion = '1.4.1',
+  [string]$BuildVersion = '1.5.0',
   [string]$OutputPath = ''
 )
 $ErrorActionPreference = 'Stop'

@@ -17,7 +17,8 @@ test('changing quality updates capture constraints before sender encoding, inclu
   const order = [];
   const settings = { width: 1920, height: 1080, frameRate: 30 };
   media.screenVideoTrack = { kind: 'video', getSettings: () => settings, async applyConstraints(value) { order.push(['capture', value]); settings.frameRate = value.frameRate.ideal; } };
-  media.peers.set('peer', { screenSender: { getParameters: () => ({ encodings: [{}] }), async setParameters(value) { order.push(['encoding', value.encodings[0]]); } } });
+  let parameters = {encodings:[{}]};
+  media.peers.set('peer', { screenSender: { getParameters: () => structuredClone(parameters), async setParameters(value) { parameters = value; order.push(['encoding', value.encodings[0]]); } } });
   await media.setQuality('720p30');
   await media.setQuality('720p60');
   assert.equal(order[0][0], 'capture');
@@ -47,17 +48,56 @@ test('sender fallback fits both dimensions of large, ultrawide and portrait sour
   }
 });
 
+test('720p and 1080p sender limits fit the whole source and reject unconfirmed scaling', async () => {
+  const {media} = mediaFixture();
+  for (const [quality, maxWidth, maxHeight] of [['720p60', 1280, 720], ['1080p60', 1920, 1080]]) {
+    media.quality = quality;
+    for (const [width, height] of [[3840, 2160], [3440, 1440], [1080, 1920], [2560, 1600], [1920, 1080], [1280, 720]]) {
+      media.screenVideoTrack = {getSettings: () => ({width, height})};
+      let parameters = {encodings: [{}]};
+      const sender = {getParameters: () => structuredClone(parameters), async setParameters(value) { parameters = value; }};
+      assert.equal(await media.applyVideoQuality(sender, {confirm: true}), true);
+      const expected = Math.max(1, width / maxWidth, height / maxHeight);
+      assert.equal(parameters.encodings[0].scaleResolutionDownBy, expected);
+      if (expected > 1) {
+        delete parameters.encodings[0].scaleResolutionDownBy;
+        sender.setParameters = async () => {};
+        assert.equal(await media.applyVideoQuality(sender, {confirm: true}), false);
+      }
+    }
+  }
+});
+
 test('Level 3.1 compatibility caps only the replacement encoder and preserves the selected quality', async () => {
   const {media} = mediaFixture();
   const sender = {params:{encodings:[{}]}, getParameters(){ return structuredClone(this.params); }, async setParameters(value){ this.params = value; }};
   media.screenVideoTrack = {getSettings:() => ({width:1920,height:1080})};
   media.relay.source = {videoSender:sender,qualityLimit:{width:1280,height:720,fps:30,bitrate:14_000_000}};
   assert.equal(await media.applyVideoQuality(sender, {confirm:true}), true);
-  assert.deepEqual(sender.params.encodings[0], {scaleResolutionDownBy:1.5,maxFramerate:30,maxBitrate:14_000_000});
+  assert.deepEqual(sender.params.encodings[0], {scaleResolutionDownBy:1.5,scaleResolutionDownTo:{maxWidth:1280,maxHeight:720},maxFramerate:30,maxBitrate:14_000_000});
   assert.equal(media.quality, '1080p60');
   media.relay.source = null;
   assert.equal(await media.applyVideoQuality(sender, {confirm:true}), true);
-  assert.deepEqual(sender.params.encodings[0], {scaleResolutionDownBy:1,maxFramerate:60,maxBitrate:25_000_000});
+  assert.deepEqual(sender.params.encodings[0], {scaleResolutionDownBy:1,scaleResolutionDownTo:{maxWidth:1920,maxHeight:1080},maxFramerate:60,maxBitrate:25_000_000});
+});
+
+test('a sender without the absolute size extension must still confirm the relative scale', async () => {
+  const {media} = mediaFixture();
+  media.quality = '720p60';
+  media.screenVideoTrack = {getSettings:() => ({width:2560,height:1600})};
+  let params = {encodings:[{}]};
+  const sender = {
+    getParameters:() => structuredClone(params),
+    async setParameters(next) {
+      params = next;
+      delete params.encodings[0].scaleResolutionDownTo;
+    },
+  };
+  assert.equal(await media.applyVideoQuality(sender, {confirm:true}), true);
+  assert.equal(params.encodings[0].scaleResolutionDownBy, 1600 / 720);
+  params.encodings[0].scaleResolutionDownBy = 1;
+  sender.setParameters = async () => {};
+  assert.equal(await media.applyVideoQuality(sender, {confirm:true}), false);
 });
 
 test('video diagnostics skip unrelated peer connections and start requested reads concurrently', async () => {
@@ -123,7 +163,7 @@ test('relay confirmation succeeds with basic targets when the browser rejects re
   assert.equal(attempts.length, 2);
   assert.equal(attempts[0].degradationPreference, 'maintain-resolution');
   assert.equal(attempts[1].degradationPreference, undefined);
-  assert.deepEqual(applied.encodings[0], { maxBitrate: 25_000_000, maxFramerate: 60, scaleResolutionDownBy: 2 });
+  assert.deepEqual(applied.encodings[0], { maxBitrate: 25_000_000, maxFramerate: 60, scaleResolutionDownBy: 2, scaleResolutionDownTo:{maxWidth:1920,maxHeight:1080} });
   assert.deepEqual(states, [{
     state: 'quality_preference_unsupported',
     message: '浏览器未接受清晰度优先策略，已保留基本画质设置；请以实际统计为准。',
@@ -289,8 +329,8 @@ test('source frame counts expose real capture rate when source FPS is omitted', 
   ]);}}});
   await media.getStatsSnapshot(); timestamp=3000;
   const [row] = await media.getStatsSnapshot(); assert.equal(row.sourceFps,30); assert.equal(row.codec,'VP8'); assert.ok(Math.abs(row.averageEncodeMs-10)<1e-9);
-  assert.match(formatPerformanceHint([row],60),/实际采集帧率也偏低/);
-  assert.equal(formatPerformanceHint([row],30),'');
+  assert.match(formatPerformanceHint([[row],[row],[row]],60),/实际采集帧率也偏低/);
+  assert.equal(formatPerformanceHint([[row],[row],[row]],30),'');
   const report=formatMediaDiagnostics({track:{getSettings:()=>({frameRate:60,cursor:'always'})},rows:[{...row,role:'screenVideo',width:1280,height:720}],target:'720p60',shareCursor:false,visibility:'hidden'});
   assert.match(report,/实际采集 30.0/); assert.match(report,/隐藏.*always/); assert.doesNotMatch(report,/peer/);
 });

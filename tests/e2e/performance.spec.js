@@ -22,7 +22,8 @@ function observeBackgroundWork() {
         const omitSize = work.replayedSizes === 1 && work.omittedSizes === 0;
         if (omitSize) work.omittedSizes++;
         else work.replayedSizes++;
-        replay.set(id, { ...report, frameWidth: omitSize ? undefined : 1280, frameHeight: omitSize ? undefined : 720 });
+        replay.set(id, { ...report, frameWidth: omitSize ? undefined : 1280, frameHeight: omitSize ? undefined : 720,
+          qualityLimitationReason:'cpu' });
       }
       return replay;
     });
@@ -156,6 +157,7 @@ test('idle, voice and screen sessions only perform the background work they need
     assert.ok(diagnostics[0].replayedSizes >= 1 && diagnostics[0].omittedSizes === 1, 'the capsule was fed a repeated size and a single missing-size reading');
     const writes = await host.evaluate(count => count ? window.__qualityMutations.slice(-count) : [], diagnostics[0].qualityMutations);
     assert.deepEqual(writes, [], 'repeated outbound sizes and a short gap never rewrite the sharing capsule');
+    assert.match(await host.locator('#performance-hint').innerText(), /持续报告编码性能限制.*兼容模式（仅 VP8）.*软件编码.*CPU/);
     await host.evaluate(() => { window.__repeatOutboundDimensions = false; });
   }
   await Promise.all(pages.map(page => page.locator('#settings-dialog [data-close-dialog]').click()));

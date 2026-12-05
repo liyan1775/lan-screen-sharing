@@ -39,7 +39,7 @@ test('the snapshot distinguishes measured rates, profile, interval counters and 
   }];
   const report = formatMediaDiagnostics({rows, target:'720p60'});
   for (const text of ['实际发送 9.1 Mbps / 编码目标 14.0 Mbps / 可用带宽估计 30.0 Mbps / 用户上限 8.0 Mbps',
-    'H264 High L4.2（profile-level-id=64002a）', '高能效编码（浏览器报告）', 'RTT 7.3 ms',
+    'H264 High L4.2（协商参数 profile-level-id=64002a）', '高能效编码（浏览器报告）', 'RTT 7.3 ms',
     '本区间编码 5.75 ms/帧 / 累计平均编码 3.00 ms/帧', '本区间时长：编码性能 1.25 s、带宽 0.00 s',
     '累计限制时长：编码性能 3.00 s、带宽 0.00 s、其他 1.00 s、无 40.00 s',
     '本区间增量：NACK 2、PLI 1、FIR 0、丢包 未报告、重传包 0',
@@ -64,6 +64,31 @@ test('acceleration wording follows the directional browser report and capture ad
     assert.ok(report.includes(expected), report);
     assert.doesNotMatch(report + formatVideoLinks([row]), /节能[编解]码/);
   }
-  const hint = formatPerformanceHint([{direction:'outbound-rtp',role:'screenVideo',fps:25,sourceFps:25}],60);
-  assert.match(hint,/独占全屏与无边框窗口（继续共享整个显示器）.*限制游戏帧率留出显卡余量/);
+});
+
+test('performance advice requires three consecutive low samples on the same screen sender', () => {
+  const row = {peerId:'a', direction:'outbound-rtp', role:'screenVideo', fps:25, sourceFps:25};
+  const low = [row], good = [{...row, intervalFps:60}], other = [{...row, peerId:'b'}];
+  for (const samples of [[], [low], [low, low], [low, good, low], [other, low, low], [low, [], low]]) {
+    assert.equal(formatPerformanceHint(samples, 60), '');
+  }
+  const hint = formatPerformanceHint([low, low, low], 60);
+  assert.match(hint, /25.0 \/ 60 FPS.*实际采集帧率也偏低/);
+  assert.match(hint, /显卡余量.*兼容模式（仅 VP8）.*软件编码.*CPU/);
+  assert.equal(formatPerformanceHint([low,low,low],30), '');
+  assert.doesNotMatch(formatPerformanceHint([low,low,low],60,'vp8'), /切换.*VP8/);
+  for (const [reason, label] of [['bandwidth','带宽'], ['cpu','编码性能']]) {
+    const limited = [{...row, fps:60, qualityLimitationReason:reason}];
+    const hint = formatPerformanceHint([limited,limited,limited],60);
+    assert.ok(hint.includes('持续报告' + label + '限制'));
+    assert.doesNotMatch(hint, /实际发送持续低于/);
+    assert.equal(formatPerformanceHint([good,limited,limited],60),'');
+  }
+});
+
+test('standby snapshot shows its capture mode and suppresses stale performance advice', () => {
+  const track = {getSettings:()=>({frameRate:1})};
+  const report = formatMediaDiagnostics({track, standby:true, performanceHint:'过期警告'});
+  assert.match(report, /无人观看低干扰待机（1 FPS）/);
+  assert.doesNotMatch(report, /过期警告|帧率偏低/);
 });

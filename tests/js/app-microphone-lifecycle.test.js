@@ -307,12 +307,12 @@ test('member UI joins a discovered room in one click and preserves mic across sh
   const readsBeforeCopy = statsReads;
   await document.querySelector('#copy-media-diagnostics').click();
   assert.equal(statsReads, readsBeforeCopy, 'copying the current panel preserves its completed measurement interval');
-  assert.match(copiedReport,/页面后台.*25.0/,'the app must preserve fullscreen-era samples after foreground rates recover');
-  const backgroundLine = copiedReport.split('\n').find(line => line.includes('页面后台'));
+  assert.match(copiedReport,/页面隐藏.*25.0/,'the app must preserve fullscreen-era samples after foreground rates recover');
+  const backgroundLine = copiedReport.split('\n').find(line => line.includes('页面隐藏'));
   for (const value of ['实际发送 12.0 Mbps', '编码目标 20.0 Mbps', '可用带宽估计 30.0 Mbps', 'H264 High L4.2', '64002a']) {
     assert.ok(backgroundLine.includes(value), `copied background sample must retain ${value}`);
   }
-  assert.match(copiedReport,/后台→前台（跨切换区间）.*59.0/);
+  assert.match(copiedReport,/隐藏→可见（跨切换区间）.*59.0/);
   globalThis.location.href = 'http://127.0.0.1:41000/?private=test-only';
   await document.querySelector('#copy-background-site').click();
   assert.equal(copiedReport,'http://127.0.0.1:41000/','the Edge site exception address must exclude queries and control information');
